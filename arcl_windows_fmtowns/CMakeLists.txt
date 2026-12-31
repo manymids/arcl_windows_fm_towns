@@ -14,7 +14,7 @@ add_library(arcl_window src/arcl_window.cpp src/arcl_window.h)
 target_include_directories(arcl_window PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(arcl_window PUBLIC arcl_capture_host fssimplewindow fssimplewindow_connection)
 
-add_library(arcl_mcp_server src/arcl_mcp_server.cpp src/arcl_mcp_server.h)
+add_library(arcl_mcp_server src/arcl_mcp_server.cpp src/arcl_mcp_server.h src/arcl_json.cpp src/arcl_json.h)
 target_include_directories(arcl_mcp_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 add_executable(arcl_windows_fmtowns src/arcl_main.cpp)
@@ -27,6 +27,10 @@ add_test(NAME ARCL_COMMAND_LINE COMMAND arcl_windows_fmtowns --arcl-help)
 add_executable(arcl_mcp_server_test src/arcl_mcp_server_test.cpp)
 target_link_libraries(arcl_mcp_server_test PRIVATE arcl_mcp_server)
 add_test(NAME ARCL_MCP_SERVER COMMAND arcl_mcp_server_test)
+
+add_executable(arcl_json_test src/arcl_json_test.cpp)
+target_link_libraries(arcl_json_test PRIVATE arcl_mcp_server)
+add_test(NAME ARCL_JSON COMMAND arcl_json_test)
 
 add_executable(arcl_vm_runner_test src/arcl_vm_runner_test.cpp)
 target_link_libraries(arcl_vm_runner_test PRIVATE arcl_vm_runner)
