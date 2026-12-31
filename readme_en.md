@@ -117,7 +117,7 @@ Local `.mcp.json` and `.codex/config.toml`, executable builds, ROMs, and media a
 
 ### Capability layers
 
-`--mcp-layers` accepts a comma-separated subset of `control` and `l0` through `l4`. The default is `control,l0,l1`.
+`--mcp-layers` accepts a comma-separated subset of `control` and `l0` through `l4`. The default is `control,l0` (`control` is always included).
 
 | Layer | Main capabilities |
 |---|---|
@@ -129,6 +129,50 @@ Local `.mcp.json` and `.codex/config.toml`, executable builds, ROMs, and media a
 | L4 | Named snapshots, rewind, and speed measurement |
 
 After connecting, use the JSON Schema returned by `tools/list` as the exact input/output contract for each tool. L2 and above include operations that can modify emulated state; connect only trusted MCP clients.
+
+### ARCL common spec 0.6 (unified profile)
+
+This server follows chapter 12 (v0.6) of `arcl_common_spec.md`; `arcl_status` returns `arcl_spec: "0.6"`.
+
+- Replies: success carries `structuredContent` and one text block with the same JSON (plus MCP image blocks when there is a picture). A tool failure has `isError: true` and `{"error": {"code", "message"}}` with `machine`, `frame`, `state` and `running`. Codes: `bad_argument`, `unknown_key`, `layer_disabled`, `limit_exceeded`, `unsupported`, `not_found`, `path_denied`, `busy`, `internal`.
+- An unknown tool, a tool outside the selected layers, or an argument of the wrong type (e.g. `"frames": "60"`) is JSON-RPC -32602. An unreadable line gets -32700 (id null) and the server answers the next line as usual. Notifications get no reply; `ping` returns `{}`.
+- Time: one frame is 1/60 s of virtual time (`fps` is 60). `until_break` on `arcl_run` works only when given; without it breakpoint and watchpoint hits do not stop the run (they are counted in `breakpoint_hits`). `text_match` looks only at console text that appears after the call. Continuous running (`arcl_resume`) stops at a breakpoint. Stops nobody asked for, such as the VM pause request, report `stop_reason: "stopped"` with `stop_detail`.
+- Addresses: an integer, or a hex string with a `0x` / `$` prefix or an `h` suffix. A string with none of them is `bad_argument` (it is read neither as decimal nor as octal). Output is `"0x"` + lower-case hex. Byte strings are `data`.
+- Breakpoints: `add` returns `id`; `remove` takes `id`. On a hit, `break` has `id`, `type`, `pc`, `cs`, `address`, `size`, `value`, `is_write` and `description`. On TOWNS, `pc` is the EIP offset within segment `cs`. For a watchpoint, `pc` is the instruction that made the access (the run stops right after it); for an exec breakpoint it is the breakpoint address (that instruction has not run yet). A DMA access has `pc` null.
+- Save states: `slot` (`[A-Za-z0-9_-]{1,64}`, the file `<slot>.tstate` in the state folder) or `path` (inside an `--arcl-allow-root` folder), one of the two. The reply has `path`.
+- Screenshots: `inline` defaults to true (also with `path`). The picture is an MCP image block; the payload carries no base64.
+
+#### Key names
+
+Case-insensitive. Replies (`keys` of `arcl_input_state`) use the names in the left column.
+
+| Name (aliases) | TOWNS key |
+|---|---|
+| `a`–`z`, `0`–`9` | Letters and digits |
+| `return` (`enter`), `space`, `escape` (`esc`), `backspace` (`bs`), `tab`, `shift`, `ctrl` | The key of that name |
+| `up` `down` `left` `right`, `home`, `insert` (`ins`), `delete` (`del`) | Cursor and editing keys |
+| `f1`–`f10` | PF1–PF10 |
+| `minus` `comma` `period` `slash` `semicolon` `colon` `at` `leftbracket` `rightbracket` `backslash` | Symbol keys |
+| `caret` | `^` |
+| `underscore` | The JIS `ro` key (`_` with shift) |
+| `equal` | Keypad `=` (the JIS main block has no `=` key) |
+| `kana` | Hiragana |
+| `kanji` | Kana-Kanji |
+| `pf11`–`pf20` | PF11–PF20 |
+| `katakana` `kanji_dic` `convert` `no_convert` `execute` `cancel` `break` `copy` `caps` `alt` | The TOWNS key of that name |
+| `num_0`–`num_9` `num_dot` `num_plus` `num_minus` `num_star` `num_slash` `num_equal` `num_return` `num_000`, `erase_word` `add_word` `prev` `next` `char_pitch` | TOWNSEMU names in lower case |
+
+TOWNSEMU names (`RETURN`, `PF01`, `TOWNS_JISKEY_A`, ...) are still accepted as the old spelling.
+
+Joypad buttons: `up` `down` `left` `right` `a` `b` `run` `pause` `zoom` (`start` = `run`, `select` = `pause`). `port` is 0-based (0 or 1).
+
+#### Old forms still accepted
+
+- `arcl_joypad`: per-button booleans (`{"port":0,"a":true}`) when `button` and `action` are absent.
+- `arcl_mouse`: `{dx, dy, left, right}` when `action` is absent.
+- `arcl_write_mem`: `data_hex` (alias of `data`). `arcl_breakpoint`: `bp_id` (alias of `id`) and removal by type and address.
+- `arcl_input_macro`: `name` instead of `tool`, the `op` shorthand (`"op":"key"`), and flat arguments without `args`.
+- Removed from replies: `data_hex` of `arcl_read_mem` / `arcl_vram` (now `data`), `joypads` of `arcl_input_state` (now `joypad`), and the screenshot's `data_base64` (now an image block). `characters_queued` stays for now with the same value as `typed`.
 
 ## Known limitations
 

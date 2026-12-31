@@ -117,7 +117,7 @@ arcl_windows_fmtowns\build\bin\arcl_windows_fmtowns.exe `
 
 ### 機能レイヤー
 
-`--mcp-layers` は `control`、`l0` から `l4` のコンマ区切りの部分集合を受け取ります。既定値は `control,l0,l1` です。
+`--mcp-layers` は `control`、`l0` から `l4` のコンマ区切りの部分集合を受け取ります。既定値は `control,l0` です(`control` は常に含まれます)。
 
 | レイヤー | 主な機能 |
 |---|---|
@@ -129,6 +129,50 @@ arcl_windows_fmtowns\build\bin\arcl_windows_fmtowns.exe `
 | L4 | 名前付きスナップショット、巻き戻し、速度計測 |
 
 接続後は `tools/list` が返す JSON Schema を、各ツールの正確な入出力契約として参照してください。L2 以降にはエミュレート状態を変更できる操作があります。信頼できる MCP クライアントだけを接続してください。
+
+### ARCL 共通仕様 0.6(統合プロファイル)
+
+このサーバは `arcl_common_spec.md` の 12 章(v0.6)に合わせています。`arcl_status` は `arcl_spec: "0.6"` を返します。
+
+- 応答: 成功は `structuredContent` と、同じ内容の JSON テキスト 1 つ(画像があれば MCP の画像ブロックも)。失敗は `isError: true` で、`{"error": {"code", "message"}}` に `machine` `frame` `state` `running` が付きます。code は `bad_argument` `unknown_key` `layer_disabled` `limit_exceeded` `unsupported` `not_found` `path_denied` `busy` `internal`。
+- 未知の tool・選んだレイヤーに無い tool・型の違う引数(例: `"frames": "60"`)は JSON-RPC の -32602。読めない行は -32700(id は null)で、次の行からは普通に応答します。通知には応答しません。`ping` は `{}`。
+- 時間: 1 frame は仮想時間の 1/60 秒(`fps` は 60)。`arcl_run` の `until_break` は与えたときだけ効き、無いときはブレークポイントやウォッチポイントに当たっても止まりません(当たった数は `breakpoint_hits`)。`text_match` は呼んだ後に出たコンソール文字だけを見ます。`arcl_resume` の連続実行はブレークポイントで止まります。VM の一時停止要求などの頼んでいない停止は `stop_reason: "stopped"`(理由は `stop_detail`)。
+- 番地: 整数か、`0x` / `$` 接頭辞または `h` 接尾辞の付いた 16 進文字列。何も付かない文字列は `bad_argument`(10 進とも 8 進とも読みません)。出力は `"0x"` + 小文字 16 進。バイト列は `data`。
+- ブレークポイント: `add` が `id` を返し、`remove` は `id` で消します。止まったときの `break` は `id` `type` `pc` `cs` `address` `size` `value` `is_write` `description`。TOWNS の `pc` は `cs` セグメント内の EIP オフセットです。ウォッチポイントの `pc` はアクセスした命令(止まるのはその命令の直後)、exec の `pc` は止めた番地(その命令はまだ実行していません)。DMA によるアクセスは `pc` が null です。
+- 保存: `slot`(`[A-Za-z0-9_-]{1,64}`、state フォルダの `<slot>.tstate`)か `path`(`--arcl-allow-root` の中)のどちらか。応答に `path`。
+- 画面: `inline` は既定で true(`path` を付けても)。画像は MCP の画像ブロックで返し、ペイロードに base64 は入れません。
+
+#### キー名
+
+大文字小文字は区別しません。応答(`arcl_input_state` の `keys`)は左の名前で返します。
+
+| 名前(別名) | TOWNS のキー |
+|---|---|
+| `a`–`z`、`0`–`9` | 英字・数字 |
+| `return`(`enter`)、`space`、`escape`(`esc`)、`backspace`(`bs`)、`tab`、`shift`、`ctrl` | 同名のキー |
+| `up` `down` `left` `right`、`home`、`insert`(`ins`)、`delete`(`del`) | カーソル・編集キー |
+| `f1`–`f10` | PF1–PF10 |
+| `minus` `comma` `period` `slash` `semicolon` `colon` `at` `leftbracket` `rightbracket` `backslash` | 記号キー |
+| `caret` | `^` |
+| `underscore` | `ろ`(シフトで `_`) |
+| `equal` | テンキーの `=`(JIS 主キーに `=` は無いため) |
+| `kana` | ひらがな |
+| `kanji` | かな漢字 |
+| `pf11`–`pf20` | PF11–PF20 |
+| `katakana` `kanji_dic` `convert` `no_convert` `execute` `cancel` `break` `copy` `caps` `alt` | 同名の TOWNS キー |
+| `num_0`–`num_9` `num_dot` `num_plus` `num_minus` `num_star` `num_slash` `num_equal` `num_return` `num_000`、`erase_word` `add_word` `prev` `next` `char_pitch` | TOWNSEMU の名前を小文字にしたもの |
+
+TOWNSEMU の名前(`RETURN`、`PF01`、`TOWNS_JISKEY_A` など)も古い書き方として受け付けます。
+
+ジョイパッドのボタン: `up` `down` `left` `right` `a` `b` `run` `pause` `zoom`(`start` は `run`、`select` は `pause` の別名)。`port` は 0 始まり(0 か 1)。
+
+#### 古い書き方(当面受け付けるもの)
+
+- `arcl_joypad`: ボタンごとの真偽値(`{"port":0,"a":true}`)。`button` と `action` が無いとき。
+- `arcl_mouse`: `{dx, dy, left, right}`。`action` が無いとき。
+- `arcl_write_mem`: `data_hex`(`data` の別名)。`arcl_breakpoint`: `bp_id`(`id` の別名)と、種類と番地を指定した削除。
+- `arcl_input_macro`: `tool` の代わりの `name`、`op` 略記(`"op":"key"`)、`args` を使わない平らな引数。
+- 応答から外したもの: `arcl_read_mem`・`arcl_vram` の `data_hex`(今は `data`)、`arcl_input_state` の `joypads`(今は `joypad`)、画面の `data_base64`(今は画像ブロック)。`characters_queued` は `typed` と同じ値で当面残しています。
 
 ## 既知の制約
 
