@@ -35,6 +35,8 @@
 #ifdef interface
 #undef interface
 #endif
+#else
+#include <unistd.h>
 #endif
 
 #include "arcl_capture_host.h"
@@ -2748,20 +2750,34 @@ FILE *OpenMcpOutput(void)
 	}
 	return mcpOutput;
 #else
-	return stdout;
+	// Same on POSIX: a core printf (e.g. the PNG codec's diagnostics) must not
+	// reach the JSON-RPC stream.
+	std::fflush(stdout);
+	const auto mcpDescriptor=dup(fileno(stdout));
+	if(0>mcpDescriptor || 0>dup2(fileno(stderr),fileno(stdout)))
+	{
+		if(0<=mcpDescriptor)
+		{
+			close(mcpDescriptor);
+		}
+		return nullptr;
+	}
+	auto mcpOutput=fdopen(mcpDescriptor,"w");
+	if(nullptr==mcpOutput)
+	{
+		close(mcpDescriptor);
+		return nullptr;
+	}
+	return mcpOutput;
 #endif
 }
 
 void CloseMcpOutput(FILE *mcpOutput)
 {
-#ifdef _WIN32
 	if(nullptr!=mcpOutput)
 	{
 		std::fclose(mcpOutput);
 	}
-#else
-	(void)mcpOutput;
-#endif
 }
 }
 
