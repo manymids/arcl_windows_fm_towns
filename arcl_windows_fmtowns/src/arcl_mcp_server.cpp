@@ -1,4 +1,5 @@
-#include <cctype>
+#include <map>
+#include <mutex>
 
 #include "arcl_mcp_server.h"
 
@@ -10,56 +11,81 @@ struct ToolDefinition
 	const char *json;
 };
 
+// Descriptions follow spec 7.5: family, category and layer, then the OTA use.
+// Argument schemas show only the v0.6 (canonical) forms; deprecated aliases
+// that the handlers still accept are listed in readme.md.
 const ToolDefinition TOOLS[]=
 {
-	{"arcl_status","{\"name\":\"arcl_status\",\"description\":\"Returns emulator status without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_run","{\"name\":\"arcl_run\",\"description\":\"Advances a paused emulator by virtual frames, optionally stopping at an L1 console text match or an L2 breakpoint/watchpoint. ignore_vm_pause is opt-in and ignores only the FreeTOWNSOS/Tsugaru VM pause request. no_render is a diagnostic option that advances the VM without composing a framebuffer.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":0},\"text_match\":{\"type\":\"string\"},\"until_break\":{\"type\":\"boolean\"},\"ignore_vm_pause\":{\"type\":\"boolean\"},\"no_render\":{\"type\":\"boolean\"}},\"required\":[\"frames\"]}}"},
-	{"arcl_pause","{\"name\":\"arcl_pause\",\"description\":\"Pauses continuous emulation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_resume","{\"name\":\"arcl_resume\",\"description\":\"Starts continuous emulation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_reset","{\"name\":\"arcl_reset\",\"description\":\"Resets the machine while retaining its virtual timeline.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_save_state","{\"name\":\"arcl_save_state\",\"description\":\"Saves a named state under arcl-state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"string\"}},\"required\":[\"slot\"]}}"},
-	{"arcl_load_state","{\"name\":\"arcl_load_state\",\"description\":\"Loads a named state from arcl-state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"string\"}},\"required\":[\"slot\"]}}"},
-	{"arcl_snapshot","{\"name\":\"arcl_snapshot\",\"description\":\"Common (arcl) L4 Control. Saves, loads, deletes, or lists bounded in-memory experiment snapshots; a load restores the virtual timeline and screen.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"save\",\"load\",\"delete\",\"list\"]},\"name\":{\"type\":\"string\"}},\"required\":[\"action\"]}}"},
-	{"arcl_rewind","{\"name\":\"arcl_rewind\",\"description\":\"Common (arcl) L4 Control. Lists, checkpoints, clears, or rewinds the bounded in-memory execution history.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"checkpoint\",\"rewind\",\"clear\"]},\"steps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8}},\"required\":[\"action\"]}}"},
-	{"arcl_speed","{\"name\":\"arcl_speed\",\"description\":\"Common (arcl) L4 Control. Gets or sets continuous-resume host pacing as a real-time percentage without changing virtual frame semantics.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"percent\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000}}}}"},
-	{"arcl_video","{\"name\":\"arcl_video\",\"description\":\"Common (arcl) L3 Observation. Returns decoded TOWNS CRTC mode, visible pages, display geometry, and VRAM layout without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_palette","{\"name\":\"arcl_palette\",\"description\":\"Common (arcl) L3 Observation. Returns decoded active, 16-colour, or 256-colour CRTC RGB palette entries without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"format\":{\"type\":\"string\",\"enum\":[\"active\",\"16\",\"256\"]},\"page\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1}}}}"},
-	{"arcl_irq","{\"name\":\"arcl_irq\",\"description\":\"Common (arcl) L3 Observation. Returns decoded master/slave PIC request, in-service, mask, and vector state without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_dma","{\"name\":\"arcl_dma\",\"description\":\"Common (arcl) L3 Observation. Returns decoded TOWNS primary DMA controller and all channel transfer state without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_sprites","{\"name\":\"arcl_sprites\",\"description\":\"Common (arcl) L3 Observation. Returns bounded decoded TOWNS sprite attributes without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"start\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1023},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":128}}}}"},
-	{"arcl_vram","{\"name\":\"arcl_vram\",\"description\":\"Common (arcl) L3 Observation. Reads a bounded raw linear TOWNS VRAM range without advancing virtual time; use arcl_video for decoded page layout.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"offset\":{},\"length\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4096}},\"required\":[\"offset\",\"length\"]}}"},
-	{"towns_ym2612","{\"name\":\"towns_ym2612\",\"description\":\"TOWNS L3 Observation. Returns decoded YM2612 channel, key, pitch, pan, modulation, and timer state without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"towns_rf5c68","{\"name\":\"towns_rf5c68\",\"description\":\"TOWNS L3 Observation. Returns decoded RF5C68 PCM channel, pitch, pan, envelope, loop, and IRQ state without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_screenshot","{\"name\":\"arcl_screenshot\",\"description\":\"Returns a cropped, nearest-neighbour scaled composed framebuffer as PNG; optional grid and managed path avoid visual ambiguity and large inline replies.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\",\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1},\"scale\":{\"type\":\"integer\",\"minimum\":1},\"grid\":{\"type\":\"boolean\"},\"grid_size\":{\"type\":\"integer\",\"minimum\":1},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}}}}"},
-	{"arcl_key","{\"name\":\"arcl_key\",\"description\":\"Presses, releases, or taps a TOWNS JIS key.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"press\",\"release\",\"tap\"]}},\"required\":[\"key\",\"action\"]}}"},
-	{"arcl_type","{\"name\":\"arcl_type\",\"description\":\"Queues ASCII text as TOWNS keyboard events.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}"},
-	{"arcl_mouse","{\"name\":\"arcl_mouse\",\"description\":\"Applies relative mouse motion and optional button state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"},\"left\":{\"type\":\"boolean\"},\"right\":{\"type\":\"boolean\"}}}}"},
-	{"arcl_joypad","{\"name\":\"arcl_joypad\",\"description\":\"Updates a configured TOWNS game-pad port.  Omitted buttons retain their current state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"port\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1},\"a\":{\"type\":\"boolean\"},\"b\":{\"type\":\"boolean\"},\"left\":{\"type\":\"boolean\"},\"right\":{\"type\":\"boolean\"},\"up\":{\"type\":\"boolean\"},\"down\":{\"type\":\"boolean\"},\"run\":{\"type\":\"boolean\"},\"pause\":{\"type\":\"boolean\"},\"zoom\":{\"type\":\"boolean\"}}}}"},
-	{"arcl_input_macro","{\"name\":\"arcl_input_macro\",\"description\":\"Executes a bounded key, text, mouse, joypad, and frame timeline.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\"}},\"required\":[\"steps\"]}}"},
-	{"arcl_input_state","{\"name\":\"arcl_input_state\",\"description\":\"Returns ARCL-held input state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_clear_input","{\"name\":\"arcl_clear_input\",\"description\":\"Releases all ARCL-held input.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_audio_record","{\"name\":\"arcl_audio_record\",\"description\":\"Runs a bounded virtual interval while capturing generated 44.1kHz stereo PCM, returning levels and optional managed WAV.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600},\"path\":{\"type\":\"string\"}},\"required\":[\"frames\"]}}"},
-	{"arcl_console_read","{\"name\":\"arcl_console_read\",\"description\":\"Returns UTF-8 output captured from the TOWNS host-console bridge.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"clear\":{\"type\":\"boolean\"}}}}"},
-	{"arcl_command","{\"name\":\"arcl_command\",\"description\":\"Queues a shell command through keyboard and FreeTOWNSOS console channels, then runs virtual frames.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"frames\":{\"type\":\"integer\",\"minimum\":0},\"text_match\":{\"type\":\"string\"}},\"required\":[\"text\"]}}"},
-	{"arcl_host_dir","{\"name\":\"arcl_host_dir\",\"description\":\"Lists configured TOWNS shared directories that are inside an ARCL allow root.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_mount","{\"name\":\"arcl_mount\",\"description\":\"Mounts or ejects a floppy or internal CD from an ARCL allow root while paused.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"floppy\",\"cd\"]},\"action\":{\"type\":\"string\",\"enum\":[\"mount\",\"eject\"]},\"drive\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":3},\"path\":{\"type\":\"string\"}},\"required\":[\"kind\",\"action\"]}}"},
-	{"arcl_registers","{\"name\":\"arcl_registers\",\"description\":\"Common (arcl) L2 Observation. Returns the current i486 CPU registers without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
-	{"arcl_write_registers","{\"name\":\"arcl_write_registers\",\"description\":\"Common (arcl) L2 Action. Selectively writes general i486 registers; numbers may be integers or 0x-prefixed strings.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"eax\":{},\"ebx\":{},\"ecx\":{},\"edx\":{},\"esi\":{},\"edi\":{},\"ebp\":{},\"esp\":{},\"eip\":{},\"eflags\":{}}}}"},
-	{"arcl_read_mem","{\"name\":\"arcl_read_mem\",\"description\":\"Common (arcl) L2 Observation. Reads a bounded physical-memory range without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"length\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4096}},\"required\":[\"address\",\"length\"]}}"},
-	{"arcl_write_mem","{\"name\":\"arcl_write_mem\",\"description\":\"Common (arcl) L2 Action. Writes up to 4096 physical-memory bytes encoded as data_hex.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"data_hex\":{\"type\":\"string\"}},\"required\":[\"address\",\"data_hex\"]}}"},
-	{"arcl_disasm","{\"name\":\"arcl_disasm\",\"description\":\"Common (arcl) L2 Observation. Disassembles up to 64 instructions in the current CS; address is an EIP offset.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":64}}}}"},
-	{"arcl_stack","{\"name\":\"arcl_stack\",\"description\":\"Common (arcl) L2 Observation. Returns a bounded stack-memory window without advancing virtual time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"length\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4096}}}}"},
-	{"arcl_breakpoint","{\"name\":\"arcl_breakpoint\",\"description\":\"Common (arcl) L2 Action. Adds, removes, clears, or lists execution breakpoints and physical-memory read/write/access watchpoints.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"add\",\"remove\",\"clear\",\"list\"]},\"type\":{\"type\":\"string\",\"enum\":[\"exec\",\"read\",\"write\",\"access\"]},\"cs\":{},\"address\":{},\"length\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4096}},\"required\":[\"action\"]}}"},
-	{"arcl_step","{\"name\":\"arcl_step\",\"description\":\"Common (arcl) L2 Action. Executes exactly one i486 instruction, then returns paused.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"},
+	{"arcl_status",R"JSON({"name":"arcl_status","description":"Common (arcl) Control. Returns machine, frame, state, ARCL spec version, server, layers, fps, screen size and features without advancing virtual time.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_run",R"JSON({"name":"arcl_run","description":"Common (arcl) Control. Advances the paused machine by exactly frames virtual frames (60 per second) and returns paused with frames_used and stop_reason (frames, text_match, breakpoint, stopped). text_match (L1) stops on console text that appears after the call; until_break (L2) stops on a breakpoint or watchpoint hit and is off unless given. ignore_vm_pause ignores the FreeTOWNSOS/Tsugaru VM pause request; no_render is a diagnostic that skips composing the framebuffer.","inputSchema":{"type":"object","properties":{"frames":{"type":"integer","minimum":1},"text_match":{"type":"string"},"until_break":{"type":"boolean"},"ignore_vm_pause":{"type":"boolean"},"no_render":{"type":"boolean"}},"required":["frames"]}})JSON"},
+	{"arcl_pause",R"JSON({"name":"arcl_pause","description":"Common (arcl) Control. Pauses continuous emulation started by arcl_resume.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_resume",R"JSON({"name":"arcl_resume","description":"Common (arcl) Control. Starts continuous real-time emulation; it stops at arcl_pause, a breakpoint hit or power off.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_reset",R"JSON({"name":"arcl_reset","description":"Common (arcl) Control. Releases ARCL input and resets the machine; the virtual timeline (frame) continues.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_save_state",R"JSON({"name":"arcl_save_state","description":"Common (arcl) Control. Saves the machine state to a named slot ([A-Za-z0-9_-]{1,64}, a file in the state folder that survives the process; same name overwrites) or to a path inside an allow root. Give slot or path. Returns paused with slot and path.","inputSchema":{"type":"object","properties":{"slot":{"type":"string"},"path":{"type":"string"}}}})JSON"},
+	{"arcl_load_state",R"JSON({"name":"arcl_load_state","description":"Common (arcl) Control. Loads a state saved by arcl_save_state from a named slot or a path inside an allow root; frame and screen are restored. Give slot or path. Returns paused.","inputSchema":{"type":"object","properties":{"slot":{"type":"string"},"path":{"type":"string"}}}})JSON"},
+	{"arcl_snapshot",R"JSON({"name":"arcl_snapshot","description":"Common (arcl) L4 Control. Saves, loads, deletes, or lists bounded in-memory experiment snapshots; a load restores the virtual timeline and screen.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["save","load","delete","list"]},"name":{"type":"string"}},"required":["action"]}})JSON"},
+	{"arcl_rewind",R"JSON({"name":"arcl_rewind","description":"Common (arcl) L4 Control. Lists, checkpoints, clears, or rewinds the bounded in-memory execution history (checkpoints are manual).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","checkpoint","rewind","clear"]},"steps":{"type":"integer","minimum":1,"maximum":8}},"required":["action"]}})JSON"},
+	{"arcl_speed",R"JSON({"name":"arcl_speed","description":"Common (arcl) L4 Control. Gets or sets continuous-resume host pacing as a real-time percentage without changing virtual frame semantics.","inputSchema":{"type":"object","properties":{"percent":{"type":"integer","minimum":1,"maximum":1000}}}})JSON"},
+	{"arcl_video",R"JSON({"name":"arcl_video","description":"Common (arcl) L3 Observation. Returns decoded TOWNS CRTC mode, visible pages, display geometry, and VRAM layout without advancing virtual time.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_palette",R"JSON({"name":"arcl_palette","description":"Common (arcl) L3 Observation. Returns decoded active, 16-colour, or 256-colour CRTC RGB palette entries without advancing virtual time.","inputSchema":{"type":"object","properties":{"format":{"type":"string","enum":["active","16","256"]},"page":{"type":"integer","minimum":0,"maximum":1}}}})JSON"},
+	{"arcl_irq",R"JSON({"name":"arcl_irq","description":"Common (arcl) L3 Observation. Returns decoded master/slave PIC request, in-service, mask, and vector state without advancing virtual time.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_dma",R"JSON({"name":"arcl_dma","description":"Common (arcl) L3 Observation. Returns decoded TOWNS primary DMA controller and all channel transfer state without advancing virtual time.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_sprites",R"JSON({"name":"arcl_sprites","description":"Common (arcl) L3 Observation. Returns bounded decoded TOWNS sprite attributes without advancing virtual time.","inputSchema":{"type":"object","properties":{"start":{"type":"integer","minimum":0,"maximum":1023},"count":{"type":"integer","minimum":1,"maximum":128}}}})JSON"},
+	{"arcl_vram",R"JSON({"name":"arcl_vram","description":"Common (arcl) L3 Observation. Reads a bounded raw linear TOWNS VRAM range as data (lower-case hex) without advancing virtual time; offset is an integer or a 0x/$/h hex string. Use arcl_video for decoded page layout.","inputSchema":{"type":"object","properties":{"offset":{"type":["integer","string"]},"length":{"type":"integer","minimum":1,"maximum":4096}},"required":["offset","length"]}})JSON"},
+	{"towns_ym2612",R"JSON({"name":"towns_ym2612","description":"Machine-specific (towns) L3 Observation. Returns decoded YM2612 channel, key, pitch, pan, modulation, and timer state without advancing virtual time.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"towns_rf5c68",R"JSON({"name":"towns_rf5c68","description":"Machine-specific (towns) L3 Observation. Returns decoded RF5C68 PCM channel, pitch, pan, envelope, loop, and IRQ state without advancing virtual time.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_screenshot",R"JSON({"name":"arcl_screenshot","description":"Common (arcl) L0 Observation. Returns the composed screen as an MCP PNG image block (inline, default true), cropped by x,y,w,h and scaled by an integer nearest-neighbour scale, with an optional grid; path saves the PNG under the output folder. Works right after a state load.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"w":{"type":"integer","minimum":1},"h":{"type":"integer","minimum":1},"scale":{"type":"integer","minimum":1},"grid":{"type":"boolean"},"grid_size":{"type":"integer","minimum":1},"path":{"type":"string"},"inline":{"type":"boolean"}}}})JSON"},
+	{"arcl_key",R"JSON({"name":"arcl_key","description":"Common (arcl) L0 Action. Presses, releases, or taps a key; names are case-insensitive (a-z, 0-9, return, space, escape, backspace, tab, shift, ctrl, up, down, left, right, home, insert, delete, f1-f10, symbols, and TOWNS keys such as kana, kanji, pf11-pf20). tap holds the key for exactly frames frames (default 1), then releases it, and returns frames_used.","inputSchema":{"type":"object","properties":{"key":{"type":"string"},"action":{"type":"string","enum":["press","release","tap"]},"frames":{"type":"integer","minimum":1}},"required":["key","action"]}})JSON"},
+	{"arcl_type",R"JSON({"name":"arcl_type","description":"Common (arcl) L0 Action. Types ASCII text through the TOWNS keyboard. Without frames the keys are queued at once and what does not fit the 32-byte keyboard FIFO is dropped; with frames, time advances that many frames after each character. Returns typed and dropped counts.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"frames":{"type":"integer","minimum":1}},"required":["text"]}})JSON"},
+	{"arcl_mouse",R"JSON({"name":"arcl_mouse","description":"Common (arcl) L0 Action. Mouse on the first mouse port: move applies relative dx,dy without advancing time; press/release change a button (left or right); tap holds the button for frames frames (default 1) and returns frames_used.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["move","press","release","tap"]},"dx":{"type":"integer","minimum":-32767,"maximum":32767},"dy":{"type":"integer","minimum":-32767,"maximum":32767},"button":{"type":"string","enum":["left","right"]},"frames":{"type":"integer","minimum":1}}}})JSON"},
+	{"arcl_joypad",R"JSON({"name":"arcl_joypad","description":"Common (arcl) L0 Action. Presses, releases, or taps a game-pad button on port 0 or 1 (0-based, default 0). Buttons: up, down, left, right, a, b, run, pause, zoom (start = run, select = pause). tap holds for exactly frames frames (default 1) and returns frames_used.","inputSchema":{"type":"object","properties":{"port":{"type":"integer","minimum":0,"maximum":1},"button":{"type":"string"},"action":{"type":"string","enum":["press","release","tap"]},"frames":{"type":"integer","minimum":1}}}})JSON"},
+	{"arcl_input_macro",R"JSON({"name":"arcl_input_macro","description":"Common (arcl) L0 Action. Runs a timeline of up to 128 steps (36000 frames in all), each {\"tool\": \"arcl_key\", \"args\": {...}} with args as the single tool takes them. Step tools: arcl_key, arcl_type, arcl_mouse, arcl_joypad, arcl_clear_input, arcl_run, arcl_screenshot, arcl_console_read, arcl_input_state. All steps are checked before any runs. Returns steps_completed, frames_used, results, and failed_step with error on failure.","inputSchema":{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},"required":["tool"]}}},"required":["steps"]}})JSON"},
+	{"arcl_input_state",R"JSON({"name":"arcl_input_state","description":"Common (arcl) L0 Observation. Returns ARCL-held input: keys (canonical lower-case names), joypad (held buttons per port), and mouse.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_clear_input",R"JSON({"name":"arcl_clear_input","description":"Common (arcl) L0 Action. Releases all ARCL-held keys, buttons and mouse state.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_audio_record",R"JSON({"name":"arcl_audio_record","description":"Common (arcl) L0 Observation. Advances the machine by frames frames while capturing generated 44.1kHz stereo PCM; returns frames_used, peak, rms, silent, first_sound_sample, rate, samples, and path when saved as WAV.","inputSchema":{"type":"object","properties":{"frames":{"type":"integer","minimum":1,"maximum":3600},"path":{"type":"string"}},"required":["frames"]}})JSON"},
+	{"arcl_console_read",R"JSON({"name":"arcl_console_read","description":"Common (arcl) L1 Observation. Returns the UTF-8 text captured from the TOWNS host-console bridge as lines, without advancing virtual time; clear empties the buffer after reading.","inputSchema":{"type":"object","properties":{"clear":{"type":"boolean"}}}})JSON"},
+	{"arcl_command",R"JSON({"name":"arcl_command","description":"Common (arcl) L1 Action. Queues a shell command through the keyboard and the FreeTOWNSOS console channel, then advances frames frames (default 60) or until text_match appears; returns the console lines.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"frames":{"type":"integer","minimum":0},"text_match":{"type":"string"}},"required":["text"]}})JSON"},
+	{"arcl_host_dir",R"JSON({"name":"arcl_host_dir","description":"Common (arcl) L1 Observation. Lists configured TOWNS shared directories that are inside an ARCL allow root.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_mount",R"JSON({"name":"arcl_mount","description":"Common (arcl) L1 Action. Mounts or ejects a floppy or internal CD image from an ARCL allow root; returns paused.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["floppy","cd"]},"action":{"type":"string","enum":["mount","eject"]},"drive":{"type":"integer","minimum":0,"maximum":3},"path":{"type":"string"}},"required":["kind","action"]}})JSON"},
+	{"arcl_registers",R"JSON({"name":"arcl_registers","description":"Common (arcl) L2 Observation. Returns the current i486 CPU registers without advancing virtual time.","inputSchema":{"type":"object","properties":{}}})JSON"},
+	{"arcl_write_registers",R"JSON({"name":"arcl_write_registers","description":"Common (arcl) L2 Action. Selectively writes general i486 registers; values are integers or hex strings with a 0x, $ or h marker.","inputSchema":{"type":"object","properties":{"eax":{"type":["integer","string"]},"ebx":{"type":["integer","string"]},"ecx":{"type":["integer","string"]},"edx":{"type":["integer","string"]},"esi":{"type":["integer","string"]},"edi":{"type":["integer","string"]},"ebp":{"type":["integer","string"]},"esp":{"type":["integer","string"]},"eip":{"type":["integer","string"]},"eflags":{"type":["integer","string"]}}}})JSON"},
+	{"arcl_read_mem",R"JSON({"name":"arcl_read_mem","description":"Common (arcl) L2 Observation. Reads up to 4096 bytes of physical memory as data (lower-case hex) without advancing virtual time; address is an integer or a 0x/$/h hex string.","inputSchema":{"type":"object","properties":{"address":{"type":["integer","string"]},"length":{"type":"integer","minimum":1,"maximum":4096}},"required":["address","length"]}})JSON"},
+	{"arcl_write_mem",R"JSON({"name":"arcl_write_mem","description":"Common (arcl) L2 Action. Writes up to 4096 bytes of physical memory given as data (hex string); address is an integer or a 0x/$/h hex string.","inputSchema":{"type":"object","properties":{"address":{"type":["integer","string"]},"data":{"type":"string"}},"required":["address"]}})JSON"},
+	{"arcl_disasm",R"JSON({"name":"arcl_disasm","description":"Common (arcl) L2 Observation. Disassembles up to 64 instructions in the current CS; address is an EIP offset (default EIP).","inputSchema":{"type":"object","properties":{"address":{"type":["integer","string"]},"count":{"type":"integer","minimum":1,"maximum":64}}}})JSON"},
+	{"arcl_stack",R"JSON({"name":"arcl_stack","description":"Common (arcl) L2 Observation. Returns a bounded stack-memory window without advancing virtual time.","inputSchema":{"type":"object","properties":{"length":{"type":"integer","minimum":1,"maximum":4096}}}})JSON"},
+	{"arcl_breakpoint",R"JSON({"name":"arcl_breakpoint","description":"Common (arcl) L2 Action. Adds (returns id), removes (by id), clears, or lists execution breakpoints (address = EIP offset in cs, default current CS) and physical-memory read/write/access watchpoints of length bytes. Hits stop arcl_run only with until_break.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","remove","clear","list"]},"type":{"type":"string","enum":["exec","read","write","access"]},"id":{"type":"integer","minimum":1},"address":{"type":["integer","string"]},"length":{"type":"integer","minimum":1,"maximum":4096},"cs":{"type":["integer","string"]}},"required":["action"]}})JSON"},
+	{"arcl_step",R"JSON({"name":"arcl_step","description":"Common (arcl) L2 Action. Executes exactly one i486 instruction, then returns paused with the registers and stop_reason step.","inputSchema":{"type":"object","properties":{}}})JSON"},
 };
 
-bool IsArclTool(const std::string &name)
+const ToolDefinition *FindTool(const std::string &name)
 {
 	for(const auto &tool : TOOLS)
 	{
-		if(name==tool.name) return true;
+		if(name==tool.name) return &tool;
 	}
-	return false;
+	return nullptr;
+}
+
+// Parsed inputSchema per tool, built once.
+const ArclJson::Value *FindSchema(const std::string &name)
+{
+	static std::mutex lock;
+	static std::map <std::string,ArclJson::Value> schemas;
+	std::lock_guard <std::mutex> guard(lock);
+	if(schemas.empty())
+	{
+		for(const auto &tool : TOOLS)
+		{
+			ArclJson::Value definition;
+			if(ArclJson::Parse(tool.json,definition))
+			{
+				const auto *schema=definition.Find("inputSchema");
+				schemas[tool.name]=(nullptr!=schema ? *schema : ArclJson::Value::MakeObject());
+			}
+		}
+	}
+	auto found=schemas.find(name);
+	return (schemas.end()==found ? nullptr : &found->second);
 }
 
 std::string ToolListJson(const ArclMcpServer::ToolVisibility &toolVisibility)
@@ -75,142 +101,134 @@ std::string ToolListJson(const ArclMcpServer::ToolVisibility &toolVisibility)
 	}
 	return json+"]}";
 }
-}
 
-ArclMcpServer::ArclMcpServer(ToolHandler toolHandler,ToolVisibility toolVisibility)
-	: toolHandler(toolHandler),toolVisibility(toolVisibility)
+bool MatchesType(const ArclJson::Value &value,const std::string &type)
 {
-}
-
-std::string ArclMcpServer::EscapeJson(const std::string &text)
-{
-	std::string escaped;
-	for(auto c : text)
+	if("integer"==type)
 	{
-		switch(c)
+		int64_t i=0;
+		return value.GetInt64(i);
+	}
+	if("number"==type) return value.IsNumber();
+	if("string"==type) return value.IsString();
+	if("boolean"==type) return value.IsBool();
+	if("array"==type) return value.IsArray();
+	if("object"==type) return value.IsObject();
+	if("null"==type) return value.IsNull();
+	return true;
+}
+
+std::string TypeText(const ArclJson::Value &typeSpec)
+{
+	if(typeSpec.IsString()) return typeSpec.text;
+	std::string text;
+	for(const auto &item : typeSpec.items)
+	{
+		if(!text.empty()) text+=" or ";
+		text+=item.text;
+	}
+	return text;
+}
+}
+
+const std::vector <std::string> &ArclMcpServer::SupportedProtocolVersions(void)
+{
+	static const std::vector <std::string> versions={"2025-06-18","2025-03-26","2024-11-05"};
+	return versions;
+}
+
+ArclMcpServer::ArclMcpServer(ToolHandler toolHandler,ToolVisibility toolVisibility,CommonFields commonFields)
+	: toolHandler(toolHandler),toolVisibility(toolVisibility),commonFields(commonFields)
+{
+}
+
+bool ArclMcpServer::IsKnownTool(const std::string &name)
+{
+	return nullptr!=FindTool(name);
+}
+
+ArclMcpServer::Validation ArclMcpServer::ValidateArguments(const std::string &name,const ArclJson::Value &arguments,std::string &message)
+{
+	const auto *schema=FindSchema(name);
+	if(nullptr==schema)
+	{
+		message="unknown tool "+name;
+		return ARGS_WRONG_TYPE;
+	}
+	if(!arguments.IsObject())
+	{
+		message="arguments must be an object";
+		return ARGS_WRONG_TYPE;
+	}
+	const auto *properties=schema->Find("properties");
+	auto result=ARGS_OK;
+	for(const auto &member : arguments.members)
+	{
+		const auto *property=(nullptr!=properties ? properties->Find(member.first) : nullptr);
+		if(nullptr==property) continue;
+		const auto *type=property->Find("type");
+		if(nullptr!=type)
 		{
-		case '\\': escaped+="\\\\"; break;
-		case '"': escaped+="\\\""; break;
-		case '\n': escaped+="\\n"; break;
-		case '\r': escaped+="\\r"; break;
-		case '\t': escaped+="\\t"; break;
-		default: escaped+=c; break;
-		}
-	}
-	return escaped;
-}
-
-std::optional <std::string> ArclMcpServer::FindString(const std::string &json,const char key[])
-{
-	const std::string needle=std::string("\"")+key+"\"";
-	auto pos=json.find(needle);
-	if(std::string::npos==pos || std::string::npos==(pos=json.find(':',pos+needle.size())))
-	{
-		return {};
-	}
-	++pos;
-	while(pos<json.size() && std::isspace(static_cast<unsigned char>(json[pos])))
-	{
-		++pos;
-	}
-	if(pos==json.size() || '"'!=json[pos])
-	{
-		return {};
-	}
-	std::string value;
-	for(++pos; pos<json.size(); ++pos)
-	{
-		if('\\'==json[pos] && pos+1<json.size())
-		{
-			const auto escaped=json[++pos];
-			if('u'==escaped && pos+4<json.size())
+			bool ok=false;
+			if(type->IsString()) ok=MatchesType(member.second,type->text);
+			for(const auto &alternative : type->items) ok=(ok || MatchesType(member.second,alternative.text));
+			if(!ok)
 			{
-				// The Phase-2 type surface accepts ASCII only.  Preserve a
-				// non-ASCII marker rather than silently turning "\\u3042" into
-				// the six ASCII characters u3042.
-				value+=static_cast<char>(0x80);
-				pos+=4;
+				message="argument "+member.first+" must be "+TypeText(*type);
+				return ARGS_WRONG_TYPE;
 			}
-			else
+		}
+		if(ARGS_OK!=result) continue;
+		if(const auto *enumeration=property->Find("enum"); nullptr!=enumeration)
+		{
+			bool found=false;
+			for(const auto &candidate : enumeration->items)
 			{
-				value+=escaped;
+				found=(found || (candidate.IsString() && member.second.IsString() && candidate.text==member.second.text));
+			}
+			if(!found)
+			{
+				std::string choices;
+				for(const auto &candidate : enumeration->items) choices+=(choices.empty() ? "" : ", ")+candidate.text;
+				message="argument "+member.first+" must be one of "+choices;
+				result=ARGS_BAD_VALUE;
+				continue;
 			}
 		}
-		else if('"'==json[pos])
+		if(member.second.IsNumber())
 		{
-			return value;
-		}
-		else
-		{
-			value+=json[pos];
+			const auto *minimum=property->Find("minimum");
+			const auto *maximum=property->Find("maximum");
+			if(nullptr!=minimum && minimum->IsNumber() && member.second.number<minimum->number)
+			{
+				message="argument "+member.first+" must be at least "+minimum->text;
+				result=ARGS_BAD_VALUE;
+			}
+			else if(nullptr!=maximum && maximum->IsNumber() && member.second.number>maximum->number)
+			{
+				message="argument "+member.first+" must be at most "+maximum->text;
+				result=ARGS_BAD_VALUE;
+			}
 		}
 	}
-	return {};
+	if(ARGS_OK!=result) return result;
+	if(const auto *required=schema->Find("required"); nullptr!=required)
+	{
+		for(const auto &key : required->items)
+		{
+			if(key.IsString() && !arguments.Has(key.text))
+			{
+				message="missing required argument "+key.text;
+				return ARGS_BAD_VALUE;
+			}
+		}
+	}
+	return ARGS_OK;
 }
 
-std::string ArclMcpServer::FindId(const std::string &json)
+std::string ArclMcpServer::Error(const std::string &id,int code,const std::string &message)
 {
-	const auto key=json.find("\"id\"");
-	if(std::string::npos==key)
-	{
-		return "null";
-	}
-	auto begin=json.find(':',key+4);
-	if(std::string::npos==begin)
-	{
-		return "null";
-	}
-	++begin;
-	while(begin<json.size() && std::isspace(static_cast<unsigned char>(json[begin])))
-	{
-		++begin;
-	}
-	if(begin==json.size())
-	{
-		return "null";
-	}
-	if('"'==json[begin])
-	{
-		auto end=begin+1;
-		while(end<json.size() && '"'!=json[end])
-		{
-			end+=('\\'==json[end] ? 2 : 1);
-		}
-		return json.substr(begin,end-begin+1);
-	}
-	auto end=begin;
-	while(end<json.size() && (std::isdigit(static_cast<unsigned char>(json[end])) || '-'==json[end]))
-	{
-		++end;
-	}
-	return (end==begin ? "null" : json.substr(begin,end-begin));
-}
-
-uint64_t ArclMcpServer::FindUnsigned(const std::string &json,const char key[],uint64_t defaultValue)
-{
-	const std::string needle=std::string("\"")+key+"\"";
-	auto pos=json.find(needle);
-	if(std::string::npos==pos || std::string::npos==(pos=json.find(':',pos+needle.size())))
-	{
-		return defaultValue;
-	}
-	++pos;
-	while(pos<json.size() && std::isspace(static_cast<unsigned char>(json[pos])))
-	{
-		++pos;
-	}
-	uint64_t value=0;
-	const auto begin=pos;
-	while(pos<json.size() && std::isdigit(static_cast<unsigned char>(json[pos])))
-	{
-		value=value*10+(json[pos++]-'0');
-	}
-	return (begin==pos ? defaultValue : value);
-}
-
-std::string ArclMcpServer::Error(const std::string &id,int code,const char message[])
-{
-	return "{\"jsonrpc\":\"2.0\",\"id\":"+id+",\"error\":{\"code\":"+std::to_string(code)+",\"message\":\""+EscapeJson(message)+"\"}}";
+	return "{\"jsonrpc\":\"2.0\",\"id\":"+id+",\"error\":{\"code\":"+std::to_string(code)+",\"message\":"+ArclJson::Quote(message)+"}}";
 }
 
 std::string ArclMcpServer::Result(const std::string &id,const std::string &result)
@@ -218,39 +236,152 @@ std::string ArclMcpServer::Result(const std::string &id,const std::string &resul
 	return "{\"jsonrpc\":\"2.0\",\"id\":"+id+",\"result\":"+result+"}";
 }
 
+std::string ArclMcpServer::Common(void) const
+{
+	if(commonFields) return commonFields();
+	return "\"machine\":\"towns\",\"state\":\"paused\",\"running\":false,\"frame\":0";
+}
+
+std::string ArclMcpServer::ToolErrorPayload(const char code[],const std::string &message) const
+{
+	return "{\"error\":{\"code\":\""+std::string(code)+"\",\"message\":"+ArclJson::Quote(message)+"},"+Common()+"}";
+}
+
+std::string ArclMcpServer::ToolResultJson(const ArclToolResult &result) const
+{
+	ArclJson::Value payload;
+	std::string parseError;
+	if(!ArclJson::Parse(result.payload,payload,&parseError) || !payload.IsObject())
+	{
+		ArclJson::Parse(ToolErrorPayload("internal","the tool produced an invalid reply ("+parseError+")"),payload);
+	}
+	// 12.2: every reply carries machine, frame, state and running.  Handlers
+	// include them; this only fills a gap so a reply can never lack them.
+	ArclJson::Value common;
+	if(ArclJson::Parse("{"+Common()+"}",common))
+	{
+		for(const auto &member : common.members)
+		{
+			if(!payload.Has(member.first)) payload.members.push_back(member);
+		}
+	}
+	const bool isError=payload.Has("error");
+	const auto payloadJson=ArclJson::Dump(payload);
+	std::string content="[";
+	for(const auto &image : result.images)
+	{
+		content+="{\"type\":\"image\",\"mimeType\":"+ArclJson::Quote(image.mimeType)+",\"data\":"+ArclJson::Quote(image.base64)+"},";
+	}
+	content+="{\"type\":\"text\",\"text\":"+ArclJson::Quote(payloadJson)+"}]";
+	return "{\"content\":"+content+",\"structuredContent\":"+payloadJson+",\"isError\":"+(isError ? "true" : "false")+"}";
+}
+
+std::string ArclMcpServer::ToolCall(const ArclJson::Value &params,const std::string &id) const
+{
+	if(!params.IsObject()) return Error(id,-32602,"tools/call needs params with a tool name.");
+	const auto *name=params.Find("name");
+	if(nullptr==name || !name->IsString()) return Error(id,-32602,"tools/call needs a string name.");
+	if(!IsKnownTool(name->text) || (toolVisibility && !toolVisibility(name->text)))
+	{
+		return Error(id,-32602,"Unknown tool or tool not exposed in the selected layers: "+name->text);
+	}
+	ArclJson::Value arguments=ArclJson::Value::MakeObject();
+	if(const auto *given=params.Find("arguments"); nullptr!=given && !given->IsNull())
+	{
+		if(!given->IsObject()) return Error(id,-32602,"arguments must be an object.");
+		arguments=*given;
+	}
+	std::string message;
+	const auto validation=ValidateArguments(name->text,arguments,message);
+	if(ARGS_WRONG_TYPE==validation) return Error(id,-32602,"Invalid arguments for "+name->text+": "+message);
+	if(ARGS_BAD_VALUE==validation) return Result(id,ToolResultJson(ToolErrorPayload("bad_argument",message)));
+	if(!toolHandler)
+	{
+		return Result(id,ToolResultJson("{"+Common()+"}"));
+	}
+	return Result(id,ToolResultJson(toolHandler(name->text,arguments)));
+}
+
 std::optional <std::string> ArclMcpServer::HandleLine(const std::string &line) const
 {
-	const auto id=FindId(line);
-	const auto method=FindString(line,"method");
-	if(!method.has_value())
+	ArclJson::Value request;
+	std::string parseError;
+	if(!ArclJson::Parse(line,request,&parseError))
 	{
+		return Error("null",-32700,"Parse error: "+parseError);
+	}
+	if(request.IsArray())
+	{
+		return Error("null",-32600,"Batch requests are not supported.");
+	}
+	if(!request.IsObject())
+	{
+		return Error("null",-32600,"A request must be a JSON object.");
+	}
+	const auto *idValue=request.Find("id");
+	std::string id="null";
+	if(nullptr!=idValue)
+	{
+		if(!idValue->IsString() && !idValue->IsNumber() && !idValue->IsNull())
+		{
+			return Error("null",-32600,"id must be a string or a number.");
+		}
+		id=ArclJson::Dump(*idValue);
+	}
+	const auto *jsonrpc=request.Find("jsonrpc");
+	if(nullptr!=jsonrpc && (!jsonrpc->IsString() || "2.0"!=jsonrpc->text))
+	{
+		return Error(id,-32600,"jsonrpc must be \"2.0\".");
+	}
+	const auto *method=request.Find("method");
+	if(nullptr==method || !method->IsString())
+	{
+		if(nullptr==idValue && nullptr==method && (request.Has("result") || request.Has("error")))
+		{
+			return {};   // a response from the client; nothing to answer
+		}
 		return Error(id,-32600,"Request has no string method.");
 	}
-	if("notifications/initialized"==*method)
+	// Notifications (no id) never get a reply, whatever the method.
+	if(nullptr==idValue) return {};
+
+	ArclJson::Value params=ArclJson::Value::MakeObject();
+	if(const auto *given=request.Find("params"); nullptr!=given)
 	{
-		return {};
+		if(!given->IsObject() && !given->IsArray()) return Error(id,-32602,"params must be an object or an array.");
+		params=*given;
 	}
-	if("initialize"==*method)
+
+	if("ping"==method->text)
 	{
-		return Result(id,"{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"tsugaru-arcl\",\"version\":\"0.1.0\"}}");
+		return Result(id,"{}");
 	}
-	if("tools/list"==*method)
+	if("initialize"==method->text)
+	{
+		const auto &versions=SupportedProtocolVersions();
+		auto version=versions.front();
+		if(const auto *requested=params.Find("protocolVersion"); nullptr!=requested && requested->IsString())
+		{
+			for(const auto &supported : versions)
+			{
+				if(supported==requested->text) version=supported;
+			}
+		}
+		const std::string instructions=
+			"ARCL server for machine \"towns\" (FM TOWNS on the Tsugaru core), ARCL common spec " ARCL_SPEC_VERSION ". "
+			"The machine starts paused and virtual time moves only when a tool advances it (arcl_run, a tap, arcl_audio_record, a macro); one frame is 1/60 s. "
+			"OTA loop: observe with arcl_screenshot, arcl_status and arcl_console_read; think; act with arcl_key, arcl_type, arcl_mouse, arcl_joypad or arcl_input_macro; then advance with arcl_run and observe again. "
+			"Tool errors come back with isError true and {error:{code,message}} plus machine, frame, state and running. "
+			"Machine-specific tools start with towns_.";
+		return Result(id,"{\"protocolVersion\":"+ArclJson::Quote(version)+",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"" ARCL_SERVER_NAME "\",\"version\":\"" ARCL_SERVER_VERSION "\"},\"instructions\":"+ArclJson::Quote(instructions)+"}");
+	}
+	if("tools/list"==method->text)
 	{
 		return Result(id,ToolListJson(toolVisibility));
 	}
-	if("tools/call"==*method)
+	if("tools/call"==method->text)
 	{
-		const auto name=FindString(line,"name");
-		if(name.has_value() && IsArclTool(*name) && (!toolVisibility || toolVisibility(*name)))
-		{
-			if("arcl_run"==*name && std::string::npos!=line.find("\"max_frames\""))
-			{
-				return Result(id,"{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"unsupported_argument\\\",\\\"argument\\\":\\\"max_frames\\\",\\\"message\\\":\\\"Use frames.\\\"}\"}],\"isError\":true}");
-			}
-			const auto payload=(toolHandler ? toolHandler(*name,FindUnsigned(line,"frames",0),FindString(line,"key").value_or(""),FindString(line,"action").value_or(""),FindString(line,"text").value_or(""),FindString(line,"slot").value_or(""),line) : "{\"machine\":\"towns\",\"state\":\"bootstrap\",\"frame\":0}");
-			return Result(id,"{\"content\":[{\"type\":\"text\",\"text\":\""+EscapeJson(payload)+"\"}]}" );
-		}
-		return Result(id,"{\"content\":[{\"type\":\"text\",\"text\":\"Unknown or unavailable ARCL tool.\"}],\"isError\":true}");
+		return ToolCall(params,id);
 	}
-	return Error(id,-32601,"Method not found.");
+	return Error(id,-32601,"Method not found: "+method->text);
 }
