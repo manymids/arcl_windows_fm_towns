@@ -1,3 +1,4 @@
+#include <exception>
 #include <map>
 #include <mutex>
 
@@ -299,7 +300,16 @@ std::string ArclMcpServer::ToolCall(const ArclJson::Value &params,const std::str
 	{
 		return Result(id,ToolResultJson("{"+Common()+"}"));
 	}
-	return Result(id,ToolResultJson(toolHandler(name->text,arguments)));
+	try
+	{
+		return Result(id,ToolResultJson(toolHandler(name->text,arguments)));
+	}
+	catch(const std::exception &e)
+	{
+		// e.g. std::filesystem given a name it cannot convert.  Report it: the
+		// machine must not go down with one bad argument.
+		return Result(id,ToolResultJson(ToolErrorPayload("internal",name->text+" failed: "+e.what())));
+	}
 }
 
 std::optional <std::string> ArclMcpServer::HandleLine(const std::string &line) const

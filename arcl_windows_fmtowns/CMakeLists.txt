@@ -18,6 +18,10 @@ add_library(arcl_mcp_server src/arcl_mcp_server.cpp src/arcl_mcp_server.h src/ar
 target_include_directories(arcl_mcp_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 add_executable(arcl_windows_fmtowns src/arcl_main.cpp)
+if(MSVC)
+	# UTF-8 as the process code page, so that paths mean the same as in MCP.
+	target_sources(arcl_windows_fmtowns PRIVATE src/utf8.manifest)
+endif()
 target_link_libraries(arcl_windows_fmtowns PRIVATE arcl_vm_runner arcl_window arcl_mcp_server townsargv townsrender yspng)
 set_target_properties(arcl_windows_fmtowns PROPERTIES
 	OUTPUT_NAME arcl_windows_fmtowns

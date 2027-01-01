@@ -112,12 +112,13 @@ void FileSys::FindContext::Close(void)
 	utf16.resize(len+1); // Hope it's long enough.
 	MultiByteToWideChar(CP_SJIS,MB_PRECOMPOSED,shiftJISString.data(),shiftJISString.size(),utf16.data(),len+1);
 
-	BOOL usedDefChar;
-	auto outLen=WideCharToMultiByte(CP_ACP,0,utf16.data(),len,nullptr,0,nullptr,&usedDefChar);
+	// No used-default-char flag and no MB_PRECOMPOSED with CP_ACP: both calls
+	// fail with them when the process code page is UTF-8.
+	auto outLen=WideCharToMultiByte(CP_ACP,0,utf16.data(),len,nullptr,0,nullptr,nullptr);
 
 	std::vector <char> out;
 	out.resize(outLen+1);
-	WideCharToMultiByte(CP_ACP,0,utf16.data(),len,out.data(),out.size(),nullptr,&usedDefChar);
+	WideCharToMultiByte(CP_ACP,0,utf16.data(),len,out.data(),out.size(),nullptr,nullptr);
 
 	return std::string(out.data());
 }
@@ -127,11 +128,11 @@ void FileSys::FindContext::Close(void)
 {
 	const int CP_SJIS=932; // https://learn.microsoft.com/en-us/windows/win32/intl/code-page-identifiers
 
-	auto len=MultiByteToWideChar(CP_ACP,MB_PRECOMPOSED,hostString.data(),hostString.size(),nullptr,0);
+	auto len=MultiByteToWideChar(CP_ACP,0,hostString.data(),hostString.size(),nullptr,0);
 
 	std::vector <wchar_t> utf16;
 	utf16.resize(len+1); // Hope it's long enough.
-	MultiByteToWideChar(CP_ACP,MB_PRECOMPOSED,hostString.data(),hostString.size(),utf16.data(),len+1);
+	MultiByteToWideChar(CP_ACP,0,hostString.data(),hostString.size(),utf16.data(),len+1);
 
 	BOOL usedDefChar;
 	auto outLen=WideCharToMultiByte(CP_SJIS,0,utf16.data(),len,nullptr,0,nullptr,&usedDefChar);

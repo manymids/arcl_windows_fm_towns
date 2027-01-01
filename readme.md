@@ -8,7 +8,7 @@
 
 ## 対象環境
 
-- Windows 10 / 11、64 ビット
+- Windows 10 / 11、64 ビット（日本語のファイル名・フォルダー名を使うには Windows 10 1903 以降）
 - FM TOWNS II MX と UNZ 互換の ROM セット
 - ソースからビルドする場合: Visual Studio の MSVC x64 開発環境、CMake 3.20 以降
 

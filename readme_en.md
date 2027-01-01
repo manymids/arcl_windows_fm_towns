@@ -8,7 +8,7 @@ This repository contains no ROM, Towns OS, game software, CD, floppy-disk, or ha
 
 ## Requirements
 
-- Windows 10 or Windows 11, 64-bit
+- Windows 10 or Windows 11, 64-bit (file and folder names outside ASCII need Windows 10 1903 or later)
 - An FM TOWNS II MX ROM set compatible with UNZ
 - For source builds: a Visual Studio MSVC x64 development environment and CMake 3.20 or newer
 

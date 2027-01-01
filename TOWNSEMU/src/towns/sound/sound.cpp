@@ -12,6 +12,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 << LICENSE */
+#include <algorithm>
 #include <cstring>
 #include "townsdef.h"
 #include "sound.h"
@@ -350,9 +351,166 @@ inline bool TownsSound::IsHighResPCMPlaying(void) const
 	return 0<townsPtr->highResPCM.state.dataBuffer.size();
 }
 
+bool TownsSound::MakeFMPCMWave(std::vector <unsigned char> &wave,const uint32_t numSamplesPerWave,const uint64_t lastWaveGenTime)
+{
+	const unsigned int WAVE_OUT_SAMPLING_RATE=YM2612::WAVE_SAMPLING_RATE; // Align with YM2612.
+
+	wave.resize(numSamplesPerWave*4);
+	memset(wave.data(),0,wave.size());
+
+	bool wavGenerated=false;
+	if(true==IsFMPlaying())
+	{
+		if(0!=(state.muteFlag&2) && 0!=(state.audioFlag&64))
+		{
+			state.ym2612.MakeWaveForNSamples(wave.data(),numSamplesPerWave,lastWaveGenTime);
+		}
+		else
+		{
+			// Even when YM2612 is muted, it needs to MakeWaveForNSamples because it does update time-dependent state variables.
+			std::vector <unsigned char> dummy;
+			dummy.resize(numSamplesPerWave*4);
+			state.ym2612.MakeWaveForNSamples(dummy.data(),numSamplesPerWave,lastWaveGenTime);
+		}
+		wavGenerated=true;
+	}
+	if(true==IsPCMPlaying())
+	{
+		// Brandish expects PCM interrupt even when muted.
+		// Therefore, PCM wave must be generated and played for making IRQ.
+		if(0!=(state.muteFlag&1) && 0!=(state.audioFlag&64))
+		{
+			state.rf5c68.AddWaveForNumSamples(wave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE,lastWaveGenTime);
+		}
+		else
+		{
+			// AddWaveForNumSamples will set IRQAfterThisPlayBack flag.
+			std::vector <unsigned char> dummy;
+			dummy.resize(numSamplesPerWave*4);
+			state.rf5c68.AddWaveForNumSamples(dummy.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE,lastWaveGenTime);
+		}
+
+		for(unsigned int chNum=0; chNum<RF5C68::NUM_CHANNELS; ++chNum)
+		{
+			auto &ch=state.rf5c68.state.ch[chNum];
+			if(true==ch.IRQAfterThisPlayBack)
+			{
+				state.rf5c68.SetIRQBank(ch.IRQBank);
+				ch.IRQAfterThisPlayBack=false;
+			}
+		}
+		wavGenerated=true;
+	}
+	if(true==IsHighResPCMPlaying())
+	{
+		auto &highResPCM=townsPtr->highResPCM;
+		if(true==highResPCM.var.mute || 0==(state.audioFlag&64))
+		{
+			highResPCM.DropWaveForNumSamples(numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
+		}
+		else
+		{
+			highResPCM.AddWaveForNumSamples(wave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
+		}
+		wavGenerated=true;
+	}
+	if(true==cdrom->CDDAIsPlaying() && 0!=(state.audioFlag&64))
+	{
+		cdrom->AddWaveForNumSamples(wave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
+		wavGenerated=true;
+	}
+	if(true==scsi->CDDAIsPlaying())
+	{
+		scsi->AddWaveForNumSamples(wave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
+		wavGenerated=true;
+	}
+	if(true==IsPCMRecording())
+	{
+		int balance=0;
+		for(int fill=0; fill<numSamplesPerWave; ++fill)
+		{
+			int sum=0;
+			if(0<var.waveToBeSentToVM.GetNumChannel() && var.PCMSamplePlayed<var.waveToBeSentToVM.GetNumSamplePerChannel())
+			{
+				for(int i=0; i<var.waveToBeSentToVM.GetNumChannel(); ++i)
+				{
+					sum+=var.waveToBeSentToVM.GetSignedValue16(i,var.PCMSamplePlayed);
+				}
+				sum/=var.waveToBeSentToVM.GetNumChannel();
+			}
+			int32_t L=cpputil::GetSignedWord(wave.data()+fill*4);
+			int32_t R=cpputil::GetSignedWord(wave.data()+fill*4+2);
+			L+=sum;
+			R+=sum;
+			if(L<0)
+			{
+				L+=65536;
+			}
+			if(R<0)
+			{
+				R+=65536;
+			}
+			cpputil::PutWord(wave.data()+fill*4,L);
+			cpputil::PutWord(wave.data()+fill*4+2,R);
+
+			balance+=var.waveToBeSentToVM.PlayBackRate();
+			while(YM2612::WAVE_SAMPLING_RATE<=balance)
+			{
+				++var.PCMSamplePlayed;
+				balance-=YM2612::WAVE_SAMPLING_RATE;
+			}
+		}
+		wavGenerated=true;
+	}
+	return wavGenerated;
+}
+
+/*! While recording, the wave is made on the VM clock, not when the host's sound
+    channel runs out: a VM that runs faster (or slower) than real time would
+    otherwise lose (or stretch) sound, and silence would be skipped.
+*/
+void TownsSound::RecordUpToNow(bool flush)
+{
+	const uint64_t samplesPerWave=FM_PCM_MILLISEC_PER_WAVE*YM2612::WAVE_SAMPLING_RATE/1000;
+	const uint64_t now=townsPtr->state.townsTime;
+	if(now<recordLastTime || PER_SECOND<now-recordLastTime)
+	{
+		// The clock jumped: a state was loaded.  Carry on from there.
+		recordStartTime+=now-recordLastTime;
+	}
+	recordLastTime=now;
+	const uint64_t elapsed=now-recordStartTime;
+	const uint64_t samplesDue=elapsed/PER_SECOND*YM2612::WAVE_SAMPLING_RATE+elapsed%PER_SECOND*YM2612::WAVE_SAMPLING_RATE/PER_SECOND;
+	for(;;)
+	{
+		const uint64_t samplesDone=FMPCMrecording.size()/4;
+		if(samplesDue<=samplesDone || (true!=flush && samplesDue<samplesDone+samplesPerWave))
+		{
+			break;
+		}
+		const auto numSamples=static_cast<uint32_t>(std::min(samplesPerWave,samplesDue-samplesDone));
+		std::vector <unsigned char> wave;
+		MakeFMPCMWave(wave,numSamples,recordStartTime+samplesDone*PER_SECOND/YM2612::WAVE_SAMPLING_RATE);
+		lastFMPCMWaveGenTime=now;
+		FMPCMrecording.insert(FMPCMrecording.end(),wave.begin(),wave.end());
+
+		// For the speaker.  If the VM runs too fast for it, only the newest wave is kept.
+		if(samplesPerWave*4*2<=nextFMPCMWave.size())
+		{
+			nextFMPCMWave.clear();
+		}
+		nextFMPCMWave.insert(nextFMPCMWave.end(),wave.begin(),wave.end());
+		state.ym2612.CheckToneDoneAllChannels();
+	}
+}
+
 void TownsSound::ProcessSound(void)
 {
-	if((true==IsFMPlaying() ||
+	if(true==recordFMandPCM)
+	{
+		RecordUpToNow(false);
+	}
+	else if((true==IsFMPlaying() ||
 	    true==IsPCMPlaying() ||
 	    true==IsPCMRecording() ||
 	    true==IsHighResPCMPlaying() ||
@@ -363,119 +521,8 @@ void TownsSound::ProcessSound(void)
 	{
 		if(true==nextFMPCMWave.empty())
 		{
-			const unsigned int WAVE_OUT_SAMPLING_RATE=YM2612::WAVE_SAMPLING_RATE; // Align with YM2612.
-			const uint32_t numSamplesPerWave=FM_PCM_MILLISEC_PER_WAVE*WAVE_OUT_SAMPLING_RATE/1000;
-
-			nextFMPCMWave.resize(numSamplesPerWave*4);
-			memset(nextFMPCMWave.data(),0,nextFMPCMWave.size());
-
-			bool wavGenerated=false;
-			if(true==IsFMPlaying())
-			{
-				if(0!=(state.muteFlag&2) && 0!=(state.audioFlag&64))
-				{
-					state.ym2612.MakeWaveForNSamples(nextFMPCMWave.data(),numSamplesPerWave,lastFMPCMWaveGenTime);
-				}
-				else
-				{
-					// Even when YM2612 is muted, it needs to MakeWaveForNSamples because it does update time-dependent state variables.
-					std::vector <unsigned char> dummy;
-					dummy.resize(numSamplesPerWave*4);
-					state.ym2612.MakeWaveForNSamples(dummy.data(),numSamplesPerWave,lastFMPCMWaveGenTime);
-				}
-				wavGenerated=true;
-			}
-			if(true==IsPCMPlaying())
-			{
-				const unsigned int WAVE_OUT_SAMPLING_RATE=YM2612::WAVE_SAMPLING_RATE; // Align with YM2612.
-
-				// Brandish expects PCM interrupt even when muted.
-				// Therefore, PCM wave must be generated and played for making IRQ.
-				if(0!=(state.muteFlag&1) && 0!=(state.audioFlag&64))
-				{
-					state.rf5c68.AddWaveForNumSamples(nextFMPCMWave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE,lastFMPCMWaveGenTime);
-				}
-				else
-				{
-					// AddWaveForNumSamples will set IRQAfterThisPlayBack flag.
-					std::vector <unsigned char> dummy;
-					dummy.resize(numSamplesPerWave*4);
-					state.rf5c68.AddWaveForNumSamples(dummy.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE,lastFMPCMWaveGenTime);
-				}
-
-				for(unsigned int chNum=0; chNum<RF5C68::NUM_CHANNELS; ++chNum)
-				{
-					auto &ch=state.rf5c68.state.ch[chNum];
-					if(true==ch.IRQAfterThisPlayBack)
-					{
-						state.rf5c68.SetIRQBank(ch.IRQBank);
-						ch.IRQAfterThisPlayBack=false;
-					}
-				}
-				wavGenerated=true;
-			}
-			if(true==IsHighResPCMPlaying())
-			{
-				auto &highResPCM=townsPtr->highResPCM;
-				if(true==highResPCM.var.mute || 0==(state.audioFlag&64))
-				{
-					highResPCM.DropWaveForNumSamples(numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
-				}
-				else
-				{
-					highResPCM.AddWaveForNumSamples(nextFMPCMWave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
-				}
-				wavGenerated=true;
-			}
-			if(true==cdrom->CDDAIsPlaying() && 0!=(state.audioFlag&64))
-			{
-				cdrom->AddWaveForNumSamples(nextFMPCMWave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
-				wavGenerated=true;
-			}
-			if(true==scsi->CDDAIsPlaying())
-			{
-				scsi->AddWaveForNumSamples(nextFMPCMWave.data(),numSamplesPerWave,WAVE_OUT_SAMPLING_RATE);
-				wavGenerated=true;
-			}
-			if(true==IsPCMRecording())
-			{
-				int balance=0;
-				for(int fill=0; fill<numSamplesPerWave; ++fill)
-				{
-					int sum=0;
-					if(0<var.waveToBeSentToVM.GetNumChannel() && var.PCMSamplePlayed<var.waveToBeSentToVM.GetNumSamplePerChannel())
-					{
-						for(int i=0; i<var.waveToBeSentToVM.GetNumChannel(); ++i)
-						{
-							sum+=var.waveToBeSentToVM.GetSignedValue16(i,var.PCMSamplePlayed);
-						}
-						sum/=var.waveToBeSentToVM.GetNumChannel();
-					}
-					int32_t L=cpputil::GetSignedWord(nextFMPCMWave.data()+fill*4);
-					int32_t R=cpputil::GetSignedWord(nextFMPCMWave.data()+fill*4+2);
-					L+=sum;
-					R+=sum;
-					if(L<0)
-					{
-						L+=65536;
-					}
-					if(R<0)
-					{
-						R+=65536;
-					}
-					cpputil::PutWord(nextFMPCMWave.data()+fill*4,L);
-					cpputil::PutWord(nextFMPCMWave.data()+fill*4+2,R);
-
-					balance+=var.waveToBeSentToVM.PlayBackRate();
-					while(YM2612::WAVE_SAMPLING_RATE<=balance)
-					{
-						++var.PCMSamplePlayed;
-						balance-=YM2612::WAVE_SAMPLING_RATE;
-					}
-				}
-				wavGenerated=true;
-			}
-			if(true==wavGenerated)
+			const uint32_t numSamplesPerWave=FM_PCM_MILLISEC_PER_WAVE*YM2612::WAVE_SAMPLING_RATE/1000;
+			if(true==MakeFMPCMWave(nextFMPCMWave,numSamplesPerWave,lastFMPCMWaveGenTime))
 			{
 				lastFMPCMWaveGenTime=townsPtr->state.townsTime;
 			}
@@ -489,10 +536,6 @@ void TownsSound::ProcessSound(void)
 		state.lastAudioOut=(leftOut+rightOut)/2;
 
 		// Hopefully FMPCM channel finishes play back previous wave piece before nextFMPCMWaveGenTime.
-		if(true==recordFMandPCM)
-		{
-			FMPCMrecording.insert(FMPCMrecording.end(),nextFMPCMWave.begin(),nextFMPCMWave.end());
-		}
 		outside_world->FMPCMPlay(nextFMPCMWave);
 		nextFMPCMWave.clear(); // It was supposed to be cleared in FMPlay.  Just in case.
 		state.ym2612.CheckToneDoneAllChannels();
@@ -541,10 +584,17 @@ bool TownsSound::LoadWav(std::string fName)
 void TownsSound::StartRecording(void)
 {
 	recordFMandPCM=true;
+	recordStartTime=townsPtr->state.townsTime;
+	recordLastTime=recordStartTime;
 	FMPCMrecording.clear();
+	nextFMPCMWave.clear();
 }
 void TownsSound::EndRecording(void)
 {
+	if(true==recordFMandPCM)
+	{
+		RecordUpToNow(true);
+	}
 	recordFMandPCM=false;
 }
 #include "yssimplesound.h"

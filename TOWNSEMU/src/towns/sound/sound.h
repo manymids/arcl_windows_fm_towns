@@ -93,6 +93,7 @@ public:
 	// Although the variables say FMPCM, it also includes CDDA.
 	bool recordFMandPCM=false;
 	std::vector <unsigned char> FMPCMrecording;
+	uint64_t recordStartTime=0,recordLastTime=0; // In townsTime
 
 	uint64_t lastFMPCMWaveGenTime=0;
 	std::vector <unsigned char> nextFMPCMWave;
@@ -144,6 +145,14 @@ public:
 	*/
 	bool LoadWav(std::string wav);
 
+	/*! Mixes the next numSamples samples of FM, PCM and CDDA into wave.
+	    lastWaveGenTime is the VM time of its first sample.
+	    Returns false if nothing was playing (wave is then all zero).
+	*/
+	bool MakeFMPCMWave(std::vector <unsigned char> &wave,const uint32_t numSamples,const uint64_t lastWaveGenTime);
+	void RecordUpToNow(bool flush);
+
+	/*! The recording has exactly as many samples as the VM time between the two calls, silence included. */
 	void StartRecording(void);
 	void EndRecording(void);
 	bool SaveRecording(std::string fName) const;
