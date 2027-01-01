@@ -20,6 +20,7 @@
 #include <mutex>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1517,7 +1518,14 @@ public:
 		{
 			return Fail("bad_argument","x, y, w, h, scale and grid_size must be non-negative integers");
 		}
-		const auto grid=ArgBool(args,"grid");
+		// grid: a number of source dots between the lines (0 = none), or true for grid_size (default 8).
+		bool grid=ArgBool(args,"grid");
+		if(HasArg(args,"grid") && !args.Find("grid")->IsBool())
+		{
+			if(HasArg(args,"grid_size")) return Fail("bad_argument","give grid as a number or grid_size, not both");
+			if(ARG_BAD==ArgUnsigned(args,"grid",gridSize)) return Fail("bad_argument","grid must be a non-negative integer or a boolean");
+			grid=(0<gridSize);
+		}
 		const auto relativePath=ArgString(args,"path");
 		// 12.8: inline defaults to true, with or without a path.
 		const auto inlineImage=ArgBool(args,"inline",true);
@@ -1591,6 +1599,14 @@ public:
 		return result;
 	}
 
+	/*! The most frames that one call may advance. */
+	static constexpr uint64_t MAX_CALL_FRAMES=36000;
+	/*! 12.1: above the limit is limit_exceeded, anything else that does not fit bad_argument. */
+	std::string FailFrames(uint64_t frames,uint64_t limit=MAX_CALL_FRAMES)
+	{
+		return Fail(limit<frames ? "limit_exceeded" : "bad_argument","frames must be an integer from 1 to "+std::to_string(limit));
+	}
+
 	/*! 12.5 arcl_key.  tap holds the key for exactly frames frames, then
 	    releases it without spending another frame. */
 	std::string KeyJson(const Value &args)
@@ -1598,7 +1614,7 @@ public:
 		const auto name=ArgString(args,"key");
 		const auto action=ArgString(args,"action");
 		uint64_t frames=1;
-		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || 0==frames) return Fail("bad_argument","frames must be an integer of at least 1");
+		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || 0==frames || MAX_CALL_FRAMES<frames) return FailFrames(frames);
 		if("press"!=action && "release"!=action && "tap"!=action) return Fail("bad_argument","action must be press, release or tap");
 		const auto keyCode=KeyCodeFromName(name);
 		if(TOWNS_JISKEY_NULL==keyCode) return Fail("unknown_key","unknown key name \""+name+"\"; see the TOWNS key list in readme.md");
@@ -1758,7 +1774,7 @@ public:
 		const auto button=Lower(ArgString(args,"button","left"));
 		if("left"!=button && "right"!=button) return Fail("bad_argument","button must be left or right");
 		uint64_t frames=1;
-		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || 0==frames) return Fail("bad_argument","frames must be an integer of at least 1");
+		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || 0==frames || MAX_CALL_FRAMES<frames) return FailFrames(frames);
 		if("move"==action || HasArg(args,"dx") || HasArg(args,"dy"))
 		{
 			mouseDx=static_cast<int>(dx);
@@ -1814,7 +1830,7 @@ public:
 		const auto name=ArgString(args,"button");
 		const auto action=ArgString(args,"action");
 		uint64_t frames=1;
-		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || 0==frames) return Fail("bad_argument","frames must be an integer of at least 1");
+		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || 0==frames || MAX_CALL_FRAMES<frames) return FailFrames(frames);
 		if("press"!=action && "release"!=action && "tap"!=action) return Fail("bad_argument","action must be press, release or tap");
 		const auto canonical=CanonicalJoypadButton(name);
 		if(canonical.empty()) return Fail("unknown_key","unknown joypad button \""+name+"\"; use up, down, left, right, a, b, run, pause, zoom");
@@ -1926,7 +1942,7 @@ public:
 	std::string TypeJson(const Value &args)
 	{
 		uint64_t frames=0;
-		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || (HasArg(args,"frames") && 0==frames)) return Fail("bad_argument","frames must be an integer of at least 1");
+		if(ARG_BAD==ArgUnsigned(args,"frames",frames) || (HasArg(args,"frames") && 0==frames) || MAX_CALL_FRAMES<frames) return FailFrames(frames);
 		TypeResult result;
 		std::string badCharacter;
 		if(!TypeText(ArgString(args,"text"),frames,result,badCharacter))
@@ -1943,6 +1959,7 @@ public:
 		uint64_t frames=60;
 		if(ARG_BAD==ArgUnsigned(args,"frames",frames)) return Fail("bad_argument","frames must be a non-negative integer");
 		if(0==frames) frames=60;
+		if(MAX_CALL_FRAMES<frames) return FailFrames(frames);
 		TypeResult typed;
 		std::string badCharacter;
 		if(!TypeText(text+"\r",0,typed,badCharacter))
@@ -2061,7 +2078,7 @@ public:
 	{
 		constexpr uint64_t MAX_RECORD_FRAMES=3600;
 		uint64_t frames=0;
-		if(ARG_OK!=ArgUnsigned(args,"frames",frames) || 0==frames || MAX_RECORD_FRAMES<frames) return Fail("bad_argument","frames must be 1-3600");
+		if(ARG_OK!=ArgUnsigned(args,"frames",frames) || 0==frames || MAX_RECORD_FRAMES<frames) return FailFrames(frames,MAX_RECORD_FRAMES);
 		const auto relativePath=ArgString(args,"path");
 		if(!relativePath.empty() && !IsSafeRelativePath(relativePath)) return Fail("path_denied","path must be relative to the output folder, without . or .. parts");
 		towns.sound.StartRecording();
@@ -2095,6 +2112,73 @@ public:
 			",\"first_sound_sample\":"+(0>firstSound ? std::string("null") : std::to_string(firstSound))+pathFields);
 	}
 
+	/*! The machine state says that a key is down, not that ARCL holds it.  A
+	    state file therefore ends with the input that was held, after an empty
+	    block, at which every version of LoadState stops reading:
+	    u32 0, the input as text, its length as u32, "ARCLHELD". */
+	static const char *HeldInputMark(void)
+	{
+		return "ARCLHELD";
+	}
+
+	bool AppendHeldInput(const std::string &path)
+	{
+		std::string text=std::to_string(mouseLeft)+" "+std::to_string(mouseRight)+" "+std::to_string(mousePort)+" "+std::to_string(mouseDx)+" "+std::to_string(mouseDy);
+		for(auto &pad : joypads)
+		{
+			for(auto names=JoypadButtonNames(); nullptr!=*names; ++names) text+=JoypadButton(pad,*names) ? " 1" : " 0";
+		}
+		text+=" "+std::to_string(heldKeys.size());
+		for(const auto key : heldKeys) text+=" "+std::to_string(key);
+		const uint32_t none=0,length=static_cast<uint32_t>(text.size());
+		std::ofstream file(path,std::ios::binary|std::ios::app);
+		file.write(reinterpret_cast<const char *>(&none),4);
+		file.write(text.data(),length);
+		file.write(reinterpret_cast<const char *>(&length),4);
+		file.write(HeldInputMark(),8);
+		file.close();
+		return !file.fail();
+	}
+
+	/*! false for a file without it, from an older version or from Tsugaru. */
+	static bool ReadHeldInput(const std::string &path,Snapshot &held)
+	{
+		std::ifstream file(path,std::ios::binary|std::ios::ate);
+		const auto size=static_cast<int64_t>(file.tellg());
+		if(!file || size<16) return false;
+		uint32_t length=0;
+		char mark[8]={};
+		file.seekg(size-12);
+		file.read(reinterpret_cast<char *>(&length),4);
+		file.read(mark,8);
+		if(!file || std::string(mark,8)!=HeldInputMark() || size-16<static_cast<int64_t>(length)) return false;
+		std::string text(length,' ');
+		file.seekg(size-12-static_cast<int64_t>(length));
+		file.read(&text[0],length);
+		std::istringstream in(text);
+		Snapshot read;
+		in >> read.mouseLeft >> read.mouseRight >> read.mousePort >> read.mouseDx >> read.mouseDy;
+		for(auto &pad : read.joypads)
+		{
+			for(auto names=JoypadButtonNames(); nullptr!=*names; ++names)
+			{
+				bool down=false;
+				in >> down;
+				JoypadButton(pad,*names)=down;
+			}
+		}
+		size_t count=0;
+		in >> count;
+		for(size_t i=0; i<count && in; ++i)
+		{
+			unsigned int key=0;
+			if(in >> key) read.heldKeys.insert(key);
+		}
+		if(!file || !in || read.mousePort< -1 || 1<read.mousePort) return false;
+		held=std::move(read);
+		return true;
+	}
+
 	/*! 12.9 save/load: slot = [A-Za-z0-9_-]{1,64}, a file in the state folder;
 	    or path = a host file inside an allow root.  Give one of them. */
 	std::string StateJson(const Value &args,bool load)
@@ -2120,10 +2204,12 @@ public:
 			if(path.empty()) return Fail("path_denied","path must be "+std::string(load ? "an existing file" : "a file")+" inside an --arcl-allow-root folder");
 		}
 		if(load && !std::filesystem::is_regular_file(path)) return Fail("not_found","no saved state "+(hasSlot ? "in slot "+slot : path));
-		const auto ok=(load ? towns.LoadState(path) : towns.SaveState(path));
+		const auto ok=(load ? towns.LoadState(path) : (towns.SaveState(path) && AppendHeldInput(path)));
 		if(!ok) return Fail("internal",std::string(load ? "cannot load the state from " : "cannot save the state to ")+path);
 		if(load)
 		{
+			Snapshot held;
+			if(ReadHeldInput(path,held)) RestoreSnapshotInput(held);
 			towns.debugger.ClearStopFlag();
 			towns.ForceRender(render,outsideWorld,window);
 		}
@@ -2282,10 +2368,13 @@ public:
 		constexpr uint64_t MAX_SNAPSHOT_BYTES=256ULL*1024ULL*1024ULL;
 		constexpr size_t MAX_SNAPSHOTS=8;
 		running=false;
-		const auto action=ArgString(args,"action");
+		auto action=ArgString(args,"action");
+		if("create"==action) action="save";
+		if("restore"==action) action="load";
 		if("list"==action) return SnapshotSummaryJson();
-		if("save"!=action && "load"!=action && "delete"!=action) return Fail("bad_argument","action must be save, load, delete or list");
-		const auto name=ArgString(args,"name");
+		if("save"!=action && "load"!=action && "delete"!=action) return Fail("bad_argument","action must be save, load, delete or list (create and restore are aliases of save and load)");
+		// slot and snapshot_name are aliases of name.
+		const auto name=ArgString(args,HasArg(args,"name") ? "name" : HasArg(args,"slot") ? "slot" : "snapshot_name");
 		if(name.empty() || 64<name.size() || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")!=std::string::npos)
 		{
 			return Fail("bad_argument","name must be 1-64 characters of A-Z, a-z, 0-9, _, . and -");
@@ -2429,7 +2518,9 @@ public:
 			}
 			if(!IsToolVisible(step.tool)) return FailBefore(index,"layer_disabled",step.tool+" is not in the selected layers");
 			std::string message;
-			if(ArclMcpServer::ARGS_OK!=ArclMcpServer::ValidateArguments(step.tool,step.args,message)) return FailBefore(index,"bad_argument",message);
+			const auto validation=ArclMcpServer::ValidateArguments(step.tool,step.args,message);
+			if(ArclMcpServer::ARGS_OVER_LIMIT==validation) return FailBefore(index,"limit_exceeded",message);
+			if(ArclMcpServer::ARGS_OK!=validation) return FailBefore(index,"bad_argument",message);
 			if("arcl_run"==step.tool)
 			{
 				if(HasArg(step.args,"max_frames")) return FailBefore(index,"bad_argument","max_frames is not an ARCL argument; use frames");
@@ -2529,7 +2620,7 @@ public:
 		{
 			if(HasArg(args,"max_frames")) return Fail("bad_argument","max_frames is not an ARCL argument; use frames");
 			uint64_t frames=0;
-			if(ARG_OK!=ArgUnsigned(args,"frames",frames) || 0==frames) return Fail("bad_argument","frames must be an integer of at least 1");
+			if(ARG_OK!=ArgUnsigned(args,"frames",frames) || 0==frames || MAX_CALL_FRAMES<frames) return FailFrames(frames);
 			RunOptions runOptions;
 			runOptions.textMatch=ArgString(args,"text_match");
 			if(!runOptions.textMatch.empty() && !IsToolVisible("arcl_console_read")) return Fail("layer_disabled","text_match needs layer l1 (--mcp-layers)");

@@ -113,10 +113,16 @@ int main(void)
 	Check(Contains(ordered,"\"structuredContent\":{") && Contains(ordered,"\"isError\":false"),"success must carry structuredContent and isError false.");
 	recorder.HandleLine(R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"arcl_run","arguments":{"frames":1,"text_match":"max_frames \"q\""}}})");
 	Check("arcl_run"==calledName && "max_frames \"q\""==typed,"string arguments must be decoded with their escapes, and a max_frames token inside a value is just text.");
+	recorder.HandleLine(R"({"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"arcl_screenshot","arguments":{"grid":16}}})");
+	Check(nullptr!=calledArguments.Find("grid"),"grid may be a number.");
+	recorder.HandleLine(R"({"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"arcl_screenshot","arguments":{"grid":true}}})");
+	Check(nullptr!=calledArguments.Find("grid") && calledArguments.Find("grid")->IsBool(),"grid may be a boolean.");
+	Check(Contains(recorder.HandleLine(R"({"jsonrpc":"2.0","id":63,"method":"tools/call","params":{"name":"arcl_screenshot","arguments":{"grid":"8"}}})"),"-32602"),"grid must not be a string.");
 	auto stringFrames=recorder.HandleLine(R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"arcl_run","arguments":{"frames":"60"}}})");
 	Check(-32602==ErrorCode(stringFrames),"a number given as a string must be rejected with -32602.");
 	auto negativeFrames=recorder.HandleLine(R"({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"arcl_run","arguments":{"frames":-1}}})");
 	Check(Contains(negativeFrames,"\"isError\":true") && Contains(negativeFrames,"bad_argument") && Contains(negativeFrames,"\\\"frame\\\":0"),"an out-of-range number must be a bad_argument tool error with common fields.");
+	Check(Contains(recorder.HandleLine(R"({"jsonrpc":"2.0","id":64,"method":"tools/call","params":{"name":"arcl_run","arguments":{"frames":36001}}})"),"limit_exceeded"),"more frames than a call may run must be limit_exceeded.");
 	auto missing=recorder.HandleLine(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"arcl_key","arguments":{"key":"a"}}})");
 	Check(Contains(missing,"\"isError\":true") && Contains(missing,"missing required argument action"),"a missing required argument must be a bad_argument tool error.");
 	auto toolError=recorder.HandleLine(R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"arcl_type","arguments":{"text":"\u3042"}}})");

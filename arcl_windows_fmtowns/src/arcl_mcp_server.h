@@ -55,6 +55,7 @@ public:
 		ARGS_OK,
 		ARGS_WRONG_TYPE,   // JSON-RPC -32602
 		ARGS_BAD_VALUE,    // tool error bad_argument (range, enum, missing)
+		ARGS_OVER_LIMIT,   // tool error limit_exceeded (more frames than a call may run)
 	};
 
 	explicit ArclMcpServer(ToolHandler toolHandler={},ToolVisibility toolVisibility={},CommonFields commonFields={});
