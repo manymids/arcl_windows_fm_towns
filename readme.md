@@ -136,9 +136,9 @@ arcl_windows_fmtowns\build\bin\arcl_windows_fmtowns.exe `
 
 - 応答: 成功は `structuredContent` と、同じ内容の JSON テキスト 1 つ(画像があれば MCP の画像ブロックも)。失敗は `isError: true` で、`{"error": {"code", "message"}}` に `machine` `frame` `state` `running` が付きます。code は `bad_argument` `unknown_key` `layer_disabled` `limit_exceeded` `unsupported` `not_found` `path_denied` `busy` `internal`。
 - 未知の tool・選んだレイヤーに無い tool・型の違う引数(例: `"frames": "60"`)は JSON-RPC の -32602。読めない行は -32700(id は null)で、次の行からは普通に応答します。通知には応答しません。`ping` は `{}`。
-- 時間: 1 frame は仮想時間の 1/60 秒(`fps` は 60)。`arcl_run` の `until_break` は与えたときだけ効き、無いときはブレークポイントやウォッチポイントに当たっても止まりません(当たった数は `breakpoint_hits`)。`text_match` は呼んだ後に出たコンソール文字だけを見ます。`arcl_resume` の連続実行はブレークポイントで止まります。VM の一時停止要求などの頼んでいない停止は `stop_reason: "stopped"`(理由は `stop_detail`)。
-- 番地: 整数か、`0x` / `$` 接頭辞または `h` 接尾辞の付いた 16 進文字列。何も付かない文字列は `bad_argument`(10 進とも 8 進とも読みません)。出力は `"0x"` + 小文字 16 進。バイト列は `data`。
-- ブレークポイント: `add` が `id` を返し、`remove` は `id` で消します。止まったときの `break` は `id` `type` `pc` `cs` `address` `size` `value` `is_write` `description`。TOWNS の `pc` は `cs` セグメント内の EIP オフセットです。ウォッチポイントの `pc` はアクセスした命令(止まるのはその命令の直後)、exec の `pc` は止めた番地(その命令はまだ実行していません)。DMA によるアクセスは `pc` が null です。
+- 時間: 1 frame は仮想時間の 1/60 秒(`fps` は 60)。`arcl_run` の `until_break` は与えたときだけ効き、無いときはブレークポイントやウォッチポイントに当たっても止まりません(当たった数は `breakpoint_hits`)。`text_match` は呼んだ後に出たコンソール文字だけを見ます。`arcl_resume` の自由実行中にブレークポイントやウォッチポイントに当たると、デバッガと同じく止まり(`state` は `"paused"`)、次に時間を進めるまで `arcl_status` と `arcl_pause` の応答に当たった内容が `break`(下と同じ形)で入ります。VM の一時停止要求などの頼んでいない停止は `stop_reason: "stopped"`(理由は `stop_detail`)。
+- 番地: 整数か、`0x` / `$` 接頭辞または `h` 接尾辞の付いた 16 進文字列。何も付かない文字列は `bad_argument`(10 進とも 8 進とも読みません)。出力は `"0x"` + 小文字 16 進。バイト列は `data`。レジスタの値(`arcl_registers` `arcl_write_registers` `arcl_step` `arcl_stack`、`break` や `arcl_disasm` の `cs`)も同じ `"0x…"` の文字列で、32 ビットのレジスタは 8 桁、セグメントは 4 桁。書き込みは整数か 16 進文字列。
+- ブレークポイント: `add` が `id` を返し、`remove` は `id` で消します。止まったときの `break` は `id` `type` `pc` `cs` `address` `size` `value` `is_write` `description`。TOWNS の `pc` は `cs` セグメント内の EIP オフセットです。ウォッチポイントの `pc` はアクセスした命令(止まるのはその命令の直後)、exec の `pc` は止めた番地(その命令はまだ実行していません)。DMA によるアクセスは `pc` が null です。命中位置の精度: ウォッチポイントは物理番地に付き、Tsugaru のデバッガと同じくメモリアクセスのオブジェクトを通るアクセスを見ます。`pc` はそのアクセスをした命令の先頭(CS:EIP の記録の最新)。exec は CS:EIP の組が一致したときだけ当たります(同じ線形番地でも別のセレクタからは当たりません)。
 - 保存: `slot`(`[A-Za-z0-9_-]{1,64}`、state フォルダの `<slot>.tstate`)か `path`(`--arcl-allow-root` の中)のどちらか。応答に `path`。
 - 画面: `inline` は既定で true(`path` を付けても)。画像は MCP の画像ブロックで返し、ペイロードに base64 は入れません。
 
