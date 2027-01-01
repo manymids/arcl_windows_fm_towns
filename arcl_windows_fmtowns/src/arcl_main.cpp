@@ -535,6 +535,9 @@ class ArclSession
 		int mousePort=-1,mouseDx=0,mouseDy=0;
 		JoypadInput joypads[2];
 	};
+	// 12.3: the hit that stopped free running (arcl_resume), reported as
+	// "break" by arcl_status and arcl_pause until time advances again.
+	std::string freeRunBreakJson;
 	std::vector <MemoryWatchpoint> memoryWatchpoints;
 	std::vector <ExecutionBreakpoint> executionBreakpoints;
 	std::map <std::string,Snapshot> snapshots;
@@ -801,12 +804,21 @@ public:
 	{
 		const auto &cpu=towns.CPU();
 		const auto &state=cpu.state;
+		// 12.4: register values are "0x" + lower-case hex strings like addresses.
+		auto r32=[](const char name[],uint64_t value)
+		{
+			return "\""+std::string(name)+"\":\""+Hex(value)+"\"";
+		};
+		auto r16=[](const char name[],uint64_t value)
+		{
+			return "\""+std::string(name)+"\":\""+Hex(value,4)+"\"";
+		};
 		return "{\"machine\":\"towns\",\"state\":\""+std::string(running ? "running" : "paused")+"\",\"running\":"+(running ? "true" : "false")+",\"frame\":"+
-			std::to_string(ArclVmRunner::FrameFromTownsTime(towns.state.townsTime))+",\"registers\":{\"eax\":"+std::to_string(state.EAX())+",\"ebx\":"+std::to_string(state.EBX())+
-			",\"ecx\":"+std::to_string(state.ECX())+",\"edx\":"+std::to_string(state.EDX())+",\"esi\":"+std::to_string(state.ESI())+",\"edi\":"+std::to_string(state.EDI())+
-			",\"ebp\":"+std::to_string(state.EBP())+",\"esp\":"+std::to_string(state.ESP())+",\"eip\":"+std::to_string(state.EIP)+",\"eflags\":"+std::to_string(state.EFLAGS)+
-			",\"cs\":"+std::to_string(state.CS().value)+",\"ds\":"+std::to_string(state.DS().value)+",\"es\":"+std::to_string(state.ES().value)+",\"fs\":"+std::to_string(state.FS().value)+
-			",\"gs\":"+std::to_string(state.GS().value)+",\"ss\":"+std::to_string(state.SS().value)+",\"cr0\":"+std::to_string(state.GetCR(0))+",\"cr2\":"+std::to_string(state.GetCR(2))+",\"cr3\":"+std::to_string(state.GetCR(3))+"}}";
+			std::to_string(ArclVmRunner::FrameFromTownsTime(towns.state.townsTime))+",\"registers\":{"+r32("eax",state.EAX())+","+r32("ebx",state.EBX())+
+			","+r32("ecx",state.ECX())+","+r32("edx",state.EDX())+","+r32("esi",state.ESI())+","+r32("edi",state.EDI())+
+			","+r32("ebp",state.EBP())+","+r32("esp",state.ESP())+","+r32("eip",state.EIP)+","+r32("eflags",state.EFLAGS)+
+			","+r16("cs",state.CS().value)+","+r16("ds",state.DS().value)+","+r16("es",state.ES().value)+","+r16("fs",state.FS().value)+
+			","+r16("gs",state.GS().value)+","+r16("ss",state.SS().value)+","+r32("cr0",state.GetCR(0))+","+r32("cr2",state.GetCR(2))+","+r32("cr3",state.GetCR(3))+"}}";
 	}
 
 	std::string WriteRegistersJson(const Value &args)
@@ -889,7 +901,7 @@ public:
 			std::vector <unsigned char> bytes;
 			for(unsigned int byte=0; byte<instOp.inst.numBytes; ++byte) bytes.push_back(static_cast<unsigned char>(cpu.DebugFetchByte(cpu.state.CS().addressSize,cpu.state.CS(),static_cast<unsigned int>(offset+byte),towns.mem)));
 			if(1<lines.size()) lines+=',';
-			lines+="{\"cs\":"+std::to_string(cpu.state.CS().value)+",\"address\":\""+Hex(offset)+"\",\"bytes\":\""+HexBytes(bytes)+"\",\"text\":\""+
+			lines+="{\"cs\":\""+Hex(cpu.state.CS().value,4)+"\",\"address\":\""+Hex(offset)+"\",\"bytes\":\""+HexBytes(bytes)+"\",\"text\":\""+
 				JsonEscape(cpu.Disassemble(instOp.inst,instOp.op1,instOp.op2,cpu.state.CS(),static_cast<unsigned int>(offset),towns.mem,towns.debugger.GetSymTable(),towns.debugger.GetIOTable()))+"\"}";
 			if(0==instOp.inst.numBytes || offset+instOp.inst.numBytes>0xffffffffULL) break;
 			offset+=instOp.inst.numBytes;
@@ -908,7 +920,7 @@ public:
 			if(1<lines.size()) lines+=',';
 			lines+="\""+JsonEscape(line)+"\"";
 		}
-		return Ok("\"ss\":"+std::to_string(towns.CPU().state.SS().value)+",\"esp\":\""+Hex(towns.CPU().state.ESP())+"\",\"length\":"+std::to_string(bytes)+",\"lines\":"+lines+"]");
+		return Ok("\"ss\":\""+Hex(towns.CPU().state.SS().value,4)+"\",\"esp\":\""+Hex(towns.CPU().state.ESP())+"\",\"length\":"+std::to_string(bytes)+",\"lines\":"+lines+"]");
 	}
 
 	void RebuildMemoryWatchpoints(void)
@@ -940,7 +952,7 @@ public:
 		for(const auto &bp : executionBreakpoints)
 		{
 			if(1<breakpoints.size()) breakpoints+=',';
-			breakpoints+="{\"id\":"+std::to_string(bp.id)+",\"type\":\"exec\",\"cs\":"+std::to_string(bp.cs)+",\"address\":\""+Hex(bp.address)+"\",\"length\":1,\"address_space\":\"cs:eip\"}";
+			breakpoints+="{\"id\":"+std::to_string(bp.id)+",\"type\":\"exec\",\"cs\":\""+Hex(bp.cs,4)+"\",\"address\":\""+Hex(bp.address)+"\",\"length\":1,\"address_space\":\"cs:eip\"}";
 		}
 		for(const auto &watch : memoryWatchpoints)
 		{
@@ -1089,7 +1101,7 @@ public:
 		{
 			if(reason.empty() && bp.cs==state.CS().value && bp.address==state.EIP)
 			{
-				breakJson="{\"id\":"+std::to_string(bp.id)+",\"type\":\"exec\",\"pc\":\""+Hex(bp.address)+"\",\"cs\":"+std::to_string(bp.cs)+
+				breakJson="{\"id\":"+std::to_string(bp.id)+",\"type\":\"exec\",\"pc\":\""+Hex(bp.address)+"\",\"cs\":\""+Hex(bp.cs,4)+"\""+
 					",\"address\":\""+Hex(bp.address)+"\",\"size\":1,\"value\":null,\"is_write\":false,\"description\":"+
 					ArclJson::Quote("execution reached "+Hex(bp.address)+" in cs "+Hex(bp.cs,4)+" (breakpoint "+std::to_string(bp.id)+"); the instruction there has not run yet")+"}";
 				return true;
@@ -1145,7 +1157,7 @@ public:
 						if(!log.empty())
 						{
 							pc="\""+Hex(log[0].OFFSET)+"\"";
-							cs=std::to_string(log[0].SEG);
+							cs="\""+Hex(log[0].SEG,4)+"\"";
 							by="by the instruction at "+Hex(log[0].SEG,4)+":"+Hex(log[0].OFFSET);
 						}
 					}
@@ -1166,6 +1178,7 @@ public:
 	std::string StepJson(void)
 	{
 		running=false;
+		freeRunBreakJson.clear();
 		if(towns.CheckDebugBreak()) towns.debugger.ClearStopFlag();
 		const auto townsTimeBefore=towns.state.townsTime;
 		towns.RunOneInstruction();
@@ -1244,10 +1257,11 @@ public:
 		if(IsToolVisible("arcl_console_read")) features+=",\"console\"";
 		if(IsToolVisible("arcl_breakpoint")) features+=",\"watchpoints\"";
 		if(IsToolVisible("arcl_snapshot")) features+=",\"snapshots\",\"rewind\"";
+		const std::string breakField=(freeRunBreakJson.empty() ? std::string() : ",\"break\":"+freeRunBreakJson);
 		return Ok("\"arcl_spec\":\"" ARCL_SPEC_VERSION "\",\"server\":{\"name\":\"" ARCL_SERVER_NAME "\",\"version\":\"" ARCL_SERVER_VERSION "\"},"
 			"\"model\":\""+std::string(TownsTypeToStr(towns.townsType))+"\",\"window\":\""+
 			(dynamic_cast <ArclNativeWindow *>(&window)!=nullptr ? (outsideWorld.closeWindow ? "closed" : "open") : "headless")+"\",\"layers\":"+LayersJson()+
-			",\"fps\":60,\"screen\":{\"width\":"+std::to_string(screenWidth)+",\"height\":"+std::to_string(screenHeight)+"},\"features\":["+features+"]");
+			",\"fps\":60,\"screen\":{\"width\":"+std::to_string(screenWidth)+",\"height\":"+std::to_string(screenHeight)+"},\"features\":["+features+"]"+breakField);
 	}
 
 	void RunPeriodicServices(void)
@@ -1284,6 +1298,7 @@ public:
 		// Rewind history is opt-in through arcl_rewind(checkpoint).  Saving a
 		// complete VM state is never an implicit side effect of running.
 		running=false;
+		freeRunBreakJson.clear();
 		if(towns.CheckDebugBreak()) towns.debugger.ClearStopFlag();
 		const auto previousIgnoreVmPause=towns.var.ignoreVMPauseRequest;
 		const auto ignoredVmPausesBefore=towns.var.ignoredVMPauseRequests;
@@ -1424,6 +1439,7 @@ public:
 	std::string ResumeJson(void)
 	{
 		running=true;
+		freeRunBreakJson.clear();
 		nextContinuousDeadline=std::chrono::steady_clock::now();
 		return StatusJson();
 	}
@@ -1451,12 +1467,14 @@ public:
 
 	void AdvanceContinuous(void)
 	{
-		// Continuous running stops at a breakpoint or watchpoint hit, as before:
-		// there is no arcl_run call whose until_break could ask otherwise.
+		// ARCL v0.6 12.3: a breakpoint or watchpoint hit during free running
+		// stops the machine like a debugger (state "paused"); arcl_status and
+		// arcl_pause then carry the hit as "break".
 		RunOptions continuous;
 		continuous.untilBreak=true;
 		const auto outcome=RunFramesOutcome(1,continuous);
 		running=("frames"==outcome.stopReason && !outsideWorld.closeWindow && !towns.var.powerOff);
+		if("breakpoint"==outcome.stopReason) freeRunBreakJson=outcome.breakJson;
 		if(running)
 		{
 			const auto frameDuration=std::chrono::nanoseconds(100000000000LL/(60*speedPercent));
